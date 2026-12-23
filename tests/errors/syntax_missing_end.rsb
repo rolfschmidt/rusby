@@ -1,0 +1,12 @@
+class Day01 < Helper
+  def self.part1
+    file.lines.each do |line|
+      if line.present?
+        puts line
+    end
+  end
+
+  def self.part2
+    1
+  end
+end

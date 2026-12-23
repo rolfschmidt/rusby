@@ -1,10 +1,10 @@
 #[global_allocator]
 static POOL: alloc::Pool = alloc::Pool;
 
-mod alloc; mod ast; mod bigint; mod builtins; mod convert; mod doc; mod input; mod intloop; mod interp; mod lexer; mod parallel; mod parser; mod regex; mod value; mod z3;
+mod alloc; mod ast; mod bigint; mod builtins; mod convert; mod doc; mod errors; mod input; mod intloop; mod interp; mod lexer; mod parallel; mod parser; mod regex; mod value; mod z3;
 use std::io::Write;
 use std::path::PathBuf;
-use value::{Ctrl, Value};
+use value::Ctrl;
 
 const PRELUDE: &str = include_str!("prelude.rsb");
 const USAGE: &str = "usage: rusby FILE            run a script, the ending .rsb is optional\n       rusby DIR             run all scripts of a folder, `rusby .` for the current one\n       rusby -e CODE         run code from the command line\n       rusby check FILE...   only check the syntax\n       rusby convert FILE    print a Ruby/RSpec solution with `test` lines\n       rusby doc [NAME]      explain a built-in function with its return value\n       rusby update          pull the latest version and rebuild";
@@ -43,7 +43,7 @@ fn run() -> i32 {
         ["-e", c] => (c.to_string(), "-e".to_string()),
         ["check", ref f @ ..] if !f.is_empty() => {
             let mut bad = 0;
-            for f in f { match read(f) { Ok(t) => if let Err(e) = parser::parse(&t, 0) { println!("{f}: {e}"); bad += 1; }, Err(_) => bad += 1 } }
+            for f in f { match read(f) { Ok(t) => if let Err(e) = parser::parse(&t, 0) { println!("{}", errors::syntax(f, &t, &e)); bad += 1; }, Err(_) => bad += 1 } }
             println!("{} files, {} with errors", f.len(), bad);
             return (bad > 0) as i32;
         }
@@ -62,22 +62,27 @@ fn run() -> i32 {
     };
     let i = interp::Interp::new(PathBuf::from(&path));
     let main = i.main.clone();
-    let mut r = i.run(PRELUDE, 1 << 24, &main, &i.core[0]);
+    // too few arguments for a core method end up here as a panic
+    let known = &i as *const interp::Interp as usize;
+    std::panic::set_hook(Box::new(move |p| {
+        let i = unsafe { &*(known as *const interp::Interp) };
+        let m = p.payload().downcast_ref::<String>().cloned().or(p.payload().downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+        let e = if m.contains("index out of bounds") { i.exc("ArgumentError", "missing arguments for a built-in method".into()) } else { i.exc("StandardError", format!("internal error of rusby: {m} ({})", p.location().map_or(String::new(), |l| l.to_string()))) };
+        if let Ok(mut o) = i.out.try_borrow_mut() { let _ = o.flush(); }
+        eprint!("{}", i.report(&e));
+        std::process::exit(1);
+    }));
+    let mut r = i.run(PRELUDE, None, &main, &i.core[0]);
     if r.is_ok() {
         // an own helper next to the script or one level up extends the core
-        for h in ["helper.rsb", "../helper.rsb"] { let p = i.script.parent().unwrap_or(std::path::Path::new("")).join(h); if path != "-e" && p.is_file() && r.is_ok() { if let Ok(t) = read(&p.to_string_lossy()) { r = i.run(&t, 0, &main, &i.core[0]); } break; } }
+        for h in ["helper.rsb", "../helper.rsb"] { let p = i.script.parent().unwrap_or(std::path::Path::new("")).join(h); if path != "-e" && p.is_file() && r.is_ok() { if let Ok(t) = read(&p.to_string_lossy()) { r = i.run(&t, Some(&p.to_string_lossy()), &main, &i.core[0]); } break; } }
     }
-    let r = r.and_then(|_| i.run(&code, 0, &main, &i.core[0]));
+    let r = r.and_then(|_| i.run(&code, Some(&path), &main, &i.core[0]));
     let _ = i.out.borrow_mut().flush();
     match r {
         Ok(_) => 0,
         Err(Ctrl::Stop) => 1,
-        Err(Ctrl::Raise(e)) => {
-            let m = i.to_s(&e).unwrap_or_default(); let c = i.class_of(&e).name.str();
-            let l = if let Value::Obj(o) = &e { i.to_s(&o.get(value::intern("line"))).unwrap_or_default() } else { String::new() };
-            if &*c == "SyntaxError" { eprintln!("{path}: {m}"); } else { eprintln!("{path}:{l}: {m} ({c})"); }
-            1
-        }
+        Err(Ctrl::Raise(e)) => { eprint!("{}", i.report(&e)); 1 }
         Err(_) => { eprintln!("{path}: break, next or return outside of a block or method"); 1 }
     }
 }

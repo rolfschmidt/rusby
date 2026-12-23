@@ -1,0 +1,5 @@
+class A
+  def one
+    x = 'abc
+  end
+end

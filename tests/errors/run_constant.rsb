@@ -1,0 +1,1 @@
+puts Vectr.new(1, 2)

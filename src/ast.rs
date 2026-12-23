@@ -11,10 +11,10 @@ pub struct Site { pub key: Cell<(u32, u32)>, pub m: RefCell<Option<Rc<Method>>> 
 
 pub enum BlockArg { None, Code(Rc<Code>), Pass(Box<Node>) }
 
-pub struct Call { pub recv: Option<Node>, pub name: Id, pub args: Vec<Node>, pub simple: bool, pub blk: BlockArg, pub safe: bool, pub parens: bool, pub site: Site }
+pub struct Call { pub recv: Option<Node>, pub name: Id, pub args: Vec<Node>, pub simple: bool, pub blk: BlockArg, pub safe: bool, pub parens: bool, pub kwfast: bool, pub site: Site }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Op { Add, Sub, Mul, Div, Mod, Lt, Gt, Le, Ge, Eq, Ne }
+pub enum Op { Add, Sub, Mul, Div, Mod, Lt, Gt, Le, Ge, Eq, Ne, Shl, Shr, And, Or, Xor }
 
 pub enum N {
     Nil, True, False, SelfV, Lit(Value), Str(Rc<str>, Value), DStr(Vec<Node>), DSym(Vec<Node>),
@@ -46,5 +46,7 @@ pub struct Params {
     pub kw: Vec<(Id, u16, Option<Node>, bool)>, pub kwrest: Option<u16>, pub block: Option<u16>,
     /// Number of required parameters if there is nothing else and all are simple.
     pub plain: Option<usize>, pub trailing_comma: bool,
+    /// Slots of all positional parameters in order, if there are no others and none is nested.
+    pub slots: Option<Vec<u16>>,
 }
 pub struct Code { pub params: Params, pub body: Node, pub nslots: usize, pub zsuper: bool }

@@ -1,5 +1,6 @@
 //! Evaluates the syntax tree.
 use crate::ast::*;
+use crate::errors::{FILE_SHIFT, SYSTEM};
 use crate::regex::Regex as RegexT;
 use crate::value::{Value::*, *};
 use std::cell::{Cell, RefCell};
@@ -23,6 +24,8 @@ pub struct Interp {
     pub mcache: RefCell<FxMap<(u32, u32), Option<Rc<Method>>>>, pub last: RefCell<Value>, pub script: PathBuf, pub test_input: Cell<bool>, pub part2: Cell<bool>,
     pub stable: RefCell<FxMap<Value, bool>>, pub cache: RefCell<FxMap<Value, Value>>, pub rng: Cell<u64>, pub out: RefCell<std::io::BufWriter<std::io::Stdout>>,
     pub files: RefCell<FxMap<Value, Value>>, pub main: Value, pub tests: Cell<u32>, pub depth: Cell<u32>, pub loaded: RefCell<Vec<PathBuf>>, pub cur_file: RefCell<PathBuf>,
+    /// Name and text of all script files, for error messages
+    pub sources: RefCell<Vec<(String, String)>>, pub names: RefCell<std::collections::HashSet<String>>, exact: Cell<bool>, empty: Value,
 }
 
 fn new_class(id: u32, name: Id, sup: Option<Rc<ClassT>>, module: bool, outer: Option<Rc<ClassT>>) -> Rc<ClassT> {
@@ -48,7 +51,7 @@ impl Interp {
         kc("Z3", "Solver", Class(new_class(901, intern("Z3::Solver"), None, false, None))); kc("Z3", "Optimize", Class(new_class(902, intern("Z3::Optimize"), None, false, None)));
         let main = Obj(Rc::new(ObjT { class: core[0].clone(), iv: Default::default() }));
         Interp { ver: Cell::new(1), ids: Cell::new(1000), line: Cell::new(0), core, globals: Default::default(), redef: Cell::new(false), mcache: Default::default(), last: RefCell::new(Nil), script: script.clone(), test_input: Cell::new(false), part2: Cell::new(false),
-            stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script) }
+            stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script), sources: Default::default(), names: Default::default(), exact: Cell::new(false), empty: Value::arr(vec![]) }
     }
     pub fn id(&self) -> u32 { let i = self.ids.get() + 1; self.ids.set(i); i }
     pub fn bump(&self) { self.ver.set(self.ver.get() + 1); self.mcache.borrow_mut().clear(); }
@@ -58,13 +61,15 @@ impl Interp {
     pub fn exc(&self, cls: &str, msg: String) -> Value {
         let c = match self.core[0].consts.borrow().get(&intern(cls)) { Some(Class(c)) => c.clone(), _ => self.core[k::EXC + 2].clone() };
         let o = ObjT { class: c, iv: Default::default() };
-        o.set(intern("message"), Value::string(msg)); o.set(intern("line"), Int(self.line.get() as i64));
+        o.set(intern("message"), Value::string(msg)); o.set(intern("line"), Int(self.line.get() as i64)); if self.exact.get() { o.set(Sym2(s::located), Bool(true)); }
         Obj(Rc::new(o))
     }
     pub fn err<T>(&self, cls: &str, msg: impl Into<String>) -> Res<T> { Err(Ctrl::Raise(self.exc(cls, msg.into()))) }
+    /// Error for an unknown name, remembers it for a suggestion.
+    pub fn unknown<T>(&self, cls: &str, msg: String, n: Id, r: &Value) -> Res<T> { let e = self.exc(cls, msg); if let Obj(o) = &e { o.set(intern("missing"), Sym(n)); o.set(intern("receiver"), r.clone()); } Err(Ctrl::Raise(e)) }
     pub fn no_method<T>(&self, r: &Value, n: Id) -> Res<T> {
-        let what = match r { Nil => "nil".to_string(), Bool(b) => b.to_string(), Class(c) => format!("class {}", c.name.str()), Obj(o) if o.class.id == 0 => return self.err("NameError", format!("undefined variable or method '{}'", n.str())), _ => format!("{} ({})", { let mut s = self.inspect(r)?; if s.chars().count() > 60 { s = s.chars().take(57).collect::<String>() + "..."; } s }, self.class_of(r).name.str()) };
-        self.err("NoMethodError", format!("undefined method '{}' for {}", n.str(), what))
+        let what = match r { Nil => "nil".to_string(), Bool(b) => b.to_string(), Class(c) => format!("class {}", c.name.str()), Obj(o) if o.class.id == 0 => return self.unknown("NameError", format!("undefined variable or method '{}'", n.str()), n, r), _ => format!("{} ({})", { let mut s = self.inspect(r)?; if s.chars().count() > 60 { s = s.chars().take(57).collect::<String>() + "..."; } s }, self.class_of(r).name.str()) };
+        self.unknown("NoMethodError", format!("undefined method '{}' for {}", n.str(), what), n, r)
     }
 
     // ---- classes and methods
@@ -122,22 +127,32 @@ impl Interp {
     pub fn invoke(&self, m: &Rc<Method>, r: &Value, a: &[Value], b: Option<&Rc<ProcT>>) -> Res {
         match &m.body {
             MBody::Code(c) => {
-                if self.depth.get() > 200_000 { return self.err("StandardError", "stack level too deep"); }
                 let env = Env::new(c.nslots, None);
-                let fr = Rc::new(Frame { self_: r.clone(), cref: m.cref.clone(), block: b.cloned(), id: self.id(), meth: Some(m.clone()), args: if c.zsuper { a.to_vec() } else { vec![] }, public_def: true });
+                let fr = self.frame(m, c, r, a, b);
                 if c.params.plain == Some(a.len()) { for (i, v) in a.iter().enumerate() { env.set(i, v.clone()); } } else { self.bind(&c.params, &env, &fr, a, true, b)?; }
-                self.depth.set(self.depth.get() + 1);
-                let p2 = if m.name.0 == s::part2 { Some(self.part2.replace(true)) } else { None };
-                let res = self.eval(&c.body, &env, &fr);
-                if let Some(o) = p2 { self.part2.set(o); }
-                self.depth.set(self.depth.get() - 1);
-                match res { Err(Ctrl::Return(i, v)) if i == fr.id => Ok(v), x => x }
+                self.run_code(m, c, r, env, fr)
             }
             MBody::Get(s) => Ok(match r { Obj(o) => o.get(*s), Class(c) => c.iv.borrow().iter().find(|x| x.0 == *s).map_or(Nil, |x| x.1.clone()), _ => Nil }),
             MBody::Set(s) => { let v = a.get(0).cloned().unwrap_or(Nil); self.iv_set(r, *s, v.clone())?; Ok(v) }
             MBody::Core(n) => self.core_call(r, *n, a, b),
             MBody::Proc(p) => self.call_self(p, r, None, a),
         }
+    }
+    #[inline] fn frame(&self, m: &Rc<Method>, c: &Code, r: &Value, a: &[Value], b: Option<&Rc<ProcT>>) -> Rc<Frame> {
+        Rc::new(Frame { self_: r.clone(), cref: m.cref.clone(), block: b.cloned(), id: self.id(), meth: Some(m.clone()), args: if c.zsuper { a.to_vec() } else { vec![] }, public_def: true })
+    }
+    #[inline] fn run_code(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: Rc<Env>, fr: Rc<Frame>) -> Res {
+                if self.depth.get() > 200_000 { return self.err("StandardError", "stack level too deep"); }
+                self.depth.set(self.depth.get() + 1);
+                let p2 = if m.name.0 == s::part2 { Some(self.part2.replace(true)) } else { None };
+                let res = self.eval(&c.body, &env, &fr);
+                if let Some(o) = p2 { self.part2.set(o); }
+                self.depth.set(self.depth.get() - 1);
+                match res {
+                    Err(Ctrl::Return(i, v)) if i == fr.id => Ok(v),
+                    Err(Ctrl::Raise(Obj(o))) => { if c.body.line < SYSTEM { self.trace(&o, Value::string(match r { Class(k) => format!("{}.{}", k.name.str(), m.name.str()), _ if m.cref.id == 0 => m.name.str().to_string(), _ => format!("{}#{}", m.cref.name.str(), m.name.str()) })); } Err(Ctrl::Raise(Obj(o))) }
+                    x => x,
+                }
     }
     pub fn iv_set(&self, r: &Value, s: Id, v: Value) -> Res<()> {
         match r {
@@ -161,6 +176,7 @@ impl Interp {
             for (i, v) in a.iter().take(n).enumerate() { env.set(i, v.clone()); }
             return Ok(());
         }
+        if let (Some(l), true) = (&p.slots, strict) { if l.len() == a.len() { for (i, v) in l.iter().zip(a) { env.set(*i as usize, v.clone()); } return Ok(()); } }
         let mut args: Vec<Value> = a.to_vec();
         let has_kw = !p.kw.is_empty() || p.kwrest.is_some();
         let npos = p.req.len() + p.post.len();
@@ -281,26 +297,75 @@ impl Interp {
         })
     }
     #[inline(never)]
-    fn eval_call(&self, c: &Call, env: E, fr: F) -> Res {
+    fn eval_call(&self, c: &Call, line: u32, env: E, fr: F) -> Res {
+        if let (Some(rn), true) = (&c.recv, c.args.is_empty()) { if let Some(v) = self.shortcut(c, rn, env, fr)? { return Ok(v); } }
         let r;
         let recv: &Value = match &c.recv { None => &fr.self_, Some(n) => { r = self.eval(n, env, fr)?; &r } };
         if c.safe { if let Nil = recv { return Ok(Nil); } }
         if let (Vec2(v), true) = (recv, c.args.is_empty()) { if !self.redef.get() { if c.name.0 == s::x { return Ok(v.x.get().v()); } if c.name.0 == s::y { return Ok(v.y.get().v()); } } }
         let b = self.block(&c.blk, env, fr)?;
+        if line < SYSTEM { self.line.set(line); }
         let res = if c.simple {
+            // arguments of a script method go straight into its variables
+            if let Some(m) = self.find_site(recv, c.name, &c.site) {
+                if let MBody::Code(code) = &m.body { if let (Some(l), false) = (&code.params.slots, code.zsuper) { if l.len() == c.args.len() {
+                    let new = Env::new(code.nslots, None);
+                    for (i, n) in l.iter().zip(&c.args) { new.set(*i as usize, self.eval(n, env, fr)?); }
+                    self.exact.set(false); if line < SYSTEM { self.line.set(line); }
+                    let nf = self.frame(&m, code, recv, &[], b.as_ref());
+                    let r = self.run_code(&m, code, recv, new, nf);
+                    return match (r, &b) { (Err(Ctrl::Break(t, v)), Some(b)) if t == b.tag && t != 0 => Ok(v), (x, _) => x };
+                } } }
+            }
             match &c.args[..] {
                 [] => self.dispatch(c, recv, &[], b.as_ref(), fr),
                 [x] => { let a = [self.eval(x, env, fr)?]; self.dispatch(c, recv, &a, b.as_ref(), fr) }
                 [x, y] => { let a = [self.eval(x, env, fr)?, self.eval(y, env, fr)?]; self.dispatch(c, recv, &a, b.as_ref(), fr) }
                 l => { let a = self.args(l, env, fr)?; self.dispatch(c, recv, &a, b.as_ref(), fr) }
             }
-        } else { let a = self.args(&c.args, env, fr)?; self.dispatch(c, recv, &a, b.as_ref(), fr) };
+        } else if let Some(r) = self.kw_call(c, recv, b.as_ref(), env, fr)? { r } else { let a = self.args(&c.args, env, fr)?; self.dispatch(c, recv, &a, b.as_ref(), fr) };
         match (res, &b) { (Err(Ctrl::Break(t, v)), Some(b)) if t == b.tag && t != 0 => Ok(v), (x, _) => x }
+    }
+    /// Calls that need no intermediate list: `[a, b].max` and `list[from..to].size`.
+    #[inline] fn shortcut(&self, c: &Call, rn: &Node, env: E, fr: F) -> Res<Option<Value>> {
+        if self.redef.get() || !matches!(c.blk, BlockArg::None) { return Ok(None); }
+        match (&rn.k, c.name.0) {
+            (N::Array(l), s::max | s::min) if l.len() == 2 && !l.iter().any(|x| matches!(x.k, N::Splat(_) | N::Kwargs(_))) => {
+                if self.find_site(&self.empty, c.name, &c.site).is_some() { return Ok(None); }
+                let (x, y) = (self.eval(&l[0], env, fr)?, self.eval(&l[1], env, fr)?);
+                let o = if let (Int(x), Int(y)) = (&x, &y) { y.cmp(x) } else { self.exact.set(false); self.cmp(&y, &x)? };
+                Ok(Some(if if c.name.0 == s::max { o.is_gt() } else { o.is_lt() } { y } else { x }))
+            }
+            (N::Idx(b, site), s::size | s::length) if matches!(b.1.k, N::Range(..)) => {
+                if self.find_site(&self.empty, c.name, &c.site).is_some() { return Ok(None); }
+                let l = self.eval(&b.0, env, fr)?; let q = self.eval(&b.1, env, fr)?;
+                if let (Arr(l), Range(q)) = (&l, &q) { let n = l.borrow().len() as i64; if let Some((_, w)) = self.span(q, n)? { return Ok(Some(Int(w))); } }
+                let v = self.index(&l, q, site)?; self.send(&v, c.name, &[], None).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+    /// Keyword arguments straight into the variables of a script method. None if the general way is needed.
+    #[inline(never)] fn kw_call(&self, c: &Call, recv: &Value, b: Option<&Rc<ProcT>>, env: E, fr: F) -> Res<Option<Res>> {
+        if !c.kwfast { return Ok(None); }
+        let Some(m) = self.find_site(recv, c.name, &c.site) else { return Ok(None) };
+        let MBody::Code(code) = &m.body else { return Ok(None) }; let p = &code.params;
+        let (Node { k: N::Kwargs(kw), .. }, pos) = c.args.split_last().unwrap() else { return Ok(None) };
+        let key = |n: &Node| if let N::Lit(Sym(s)) = &n.k { *s } else { Id(u32::MAX) };
+        if code.zsuper || p.req.len() != pos.len() || !p.opt.is_empty() || p.rest.is_some() || !p.post.is_empty() || p.kwrest.is_some() || p.block.is_some() || p.req.iter().any(|x| !matches!(x, PT::Slot(_)))
+            || !kw.iter().all(|x| p.kw.iter().any(|q| q.0 == key(&x.0))) || !p.kw.iter().all(|q| q.2.is_some() || kw.iter().any(|x| key(&x.0) == q.0)) { return Ok(None); }
+        let new = Env::new(code.nslots, None);
+        for (n, t) in pos.iter().zip(&p.req) { if let PT::Slot(i) = t { new.set(*i as usize, self.eval(n, env, fr)?); } }
+        for (k, v) in kw { let v = self.eval(v, env, fr)?; let q = p.kw.iter().find(|q| q.0 == key(k)).unwrap(); new.set(q.1 as usize, v); }
+        let nf = self.frame(&m, code, recv, &[], b);
+        for q in &p.kw { if let Some(d) = &q.2 { if !kw.iter().any(|x| key(&x.0) == q.0) { let v = self.eval(d, &new, &nf)?; new.set(q.1 as usize, v); } } }
+        Ok(Some(self.run_code(&m, code, recv, new, nf)))
     }
     #[inline]
     fn dispatch(&self, c: &Call, recv: &Value, a: &[Value], b: Option<&Rc<ProcT>>, fr: F) -> Res {
+        self.exact.set(false);
         if let Some(m) = self.find_site(recv, c.name, &c.site) { return self.invoke(&m, recv, a, b); }
-        if c.recv.is_none() { if let Some(v) = self.kernel(c.name, a, b, fr)? { return Ok(v); } if let Class(_) = recv {} else if !c.parens && a.is_empty() && b.is_none() { if let Some(v) = self.builtin(recv, c.name, a, b)? { return Ok(v); } return if let Some(m) = self.find(recv, intern("method_missing")) { self.invoke(&m, recv, &[Sym(c.name)], None) } else { self.err("NameError", format!("undefined variable or method '{}'", c.name.str())) }; } }
+        if c.recv.is_none() { if let Some(v) = self.kernel(c.name, a, b, fr)? { return Ok(v); } if let Class(_) = recv {} else if !c.parens && a.is_empty() && b.is_none() { if let Some(v) = self.builtin(recv, c.name, a, b)? { return Ok(v); } return if let Some(m) = self.find(recv, intern("method_missing")) { self.invoke(&m, recv, &[Sym(c.name)], None) } else { self.unknown("NameError", format!("undefined variable or method '{}'", c.name.str()), c.name, recv) }; } }
         self.core_call(recv, c.name, a, b)
     }
     pub fn eq(&self, a: &Value, b: &Value) -> Res<bool> {
@@ -316,11 +381,12 @@ impl Interp {
             }
         }
         if matches!(l, Z3(_)) || matches!(r, Z3(_)) {
-            let n = match op { Op::Add => s::op_add, Op::Sub => s::op_sub, Op::Mul => s::op_mul, Op::Div => s::op_div, Op::Mod => s::op_mod, Op::Lt => s::op_lt, Op::Gt => s::op_gt, Op::Le => s::op_le, Op::Ge => s::op_ge, Op::Eq => s::op_eq, Op::Ne => s::op_ne };
+            let n = match op { Op::Add => s::op_add, Op::Sub => s::op_sub, Op::Mul => s::op_mul, Op::Div => s::op_div, Op::Mod => s::op_mod, Op::Lt => s::op_lt, Op::Gt => s::op_gt, Op::Le => s::op_le, Op::Ge => s::op_ge, Op::Eq => s::op_eq, Op::Ne => s::op_ne, Op::Shl => s::op_shl, Op::Shr => s::op_shr, Op::And => s::op_and, Op::Or => s::op_or, Op::Xor => s::op_xor };
             if !matches!(l, Nil) && !matches!(r, Nil) { return self.z3_op(Sym2(n), &l, &r); }
         }
-        let n = match op { Op::Add => s::op_add, Op::Sub => s::op_sub, Op::Mul => s::op_mul, Op::Div => s::op_div, Op::Mod => s::op_mod, Op::Lt => s::op_lt, Op::Gt => s::op_gt, Op::Le => s::op_le, Op::Ge => s::op_ge, Op::Eq => return Ok(Bool(self.eq2(&l, &r, site)?)), Op::Ne => return Ok(Bool(!self.eq2(&l, &r, site)?)) };
-        if self.redef.get() || matches!(l, Obj(_)) { if let Some(m) = self.find_site(&l, Sym2(n), site) { return self.invoke(&m, &l, std::slice::from_ref(&r), None); } }
+        if let (Arr(l), Op::Shl, false) = (&l, op, self.redef.get()) { l.borrow_mut().push(r); return Ok(Arr(l.clone())); }
+        let n = match op { Op::Add => s::op_add, Op::Sub => s::op_sub, Op::Mul => s::op_mul, Op::Div => s::op_div, Op::Mod => s::op_mod, Op::Lt => s::op_lt, Op::Gt => s::op_gt, Op::Le => s::op_le, Op::Ge => s::op_ge, Op::Eq => return Ok(Bool(self.eq2(&l, &r, site)?)), Op::Ne => return Ok(Bool(!self.eq2(&l, &r, site)?)), Op::Shl => s::op_shl, Op::Shr => s::op_shr, Op::And => s::op_and, Op::Or => s::op_or, Op::Xor => s::op_xor };
+        if self.redef.get() || matches!(l, Obj(_) | Class(_)) { if let Some(m) = self.find_site(&l, Sym2(n), site) { return self.invoke(&m, &l, std::slice::from_ref(&r), None); } }
         self.core_call(&l, Sym2(n), std::slice::from_ref(&r), None)
     }
     fn eq2(&self, l: &Value, r: &Value, site: &Site) -> Res<bool> {
@@ -423,7 +489,7 @@ impl Interp {
             N::Next(v, false) => Err(Ctrl::Next(match v { Some(v) => self.eval(v, env, fr)?, None => Nil })),
             N::Return(v) => Err(Ctrl::Return(fr.id, match v { Some(v) => self.eval(v, env, fr)?, None => Nil })),
             N::Bin(op, b, site) => { if let (Some(x), Some(y)) = (Self::peek(&b.0, env), Self::peek(&b.1, env)) { if let Some(v) = Self::int_op(*op, x, y) { return Ok(v); } } self.eval_bin(n, *op, b, site, env, fr) }
-            N::Call(c) => { let r = self.eval_call(c, env, fr); if r.is_err() { self.mark_err(n, &r); } r }
+            N::Call(c) => { let r = self.eval_call(c, n.line, env, fr); if r.is_err() { self.mark_err(n, &r); } r }
             N::If(b) => if self.test(&b.0, env, fr)? { self.eval(&b.1, env, fr) } else { self.eval(&b.2, env, fr) },
             N::Seq(l) => { let (last, init) = l.split_last().unwrap(); for x in init { self.exec(x, env, fr)?; } self.eval(last, env, fr) }
             N::LAsgn(0, i, v) => { let v = self.eval(v, env, fr)?; env.set(*i as usize, v.clone()); Ok(v) }
@@ -487,7 +553,8 @@ impl Interp {
         match op {
             Op::Add => x.checked_add(y).map(Int), Op::Sub => x.checked_sub(y).map(Int), Op::Mul => x.checked_mul(y).map(Int),
             Op::Lt => Some(Bool(x < y)), Op::Gt => Some(Bool(x > y)), Op::Le => Some(Bool(x <= y)), Op::Ge => Some(Bool(x >= y)), Op::Eq => Some(Bool(x == y)), Op::Ne => Some(Bool(x != y)),
-            Op::Div if y > 0 => Some(Int(x.div_euclid(y))), Op::Mod if y > 0 => Some(Int(x.rem_euclid(y))), _ => None,
+            Op::Div if y > 0 => Some(Int(x.div_euclid(y))), Op::Mod if y > 0 => Some(Int(x.rem_euclid(y))),
+            Op::And => Some(Int(x & y)), Op::Or => Some(Int(x | y)), Op::Xor => Some(Int(x ^ y)), Op::Shr if (0..64).contains(&y) => Some(Int(x >> y)), Op::Shl if (0..63).contains(&y) && (x << y) >> y == x => Some(Int(x << y)), _ => None,
         }
     }
     /// Evaluates a condition.
@@ -534,7 +601,7 @@ impl Interp {
                 }
                 if ver.get() == self.ver.get() { return Ok(cell.borrow().clone()); }
                 self.mark(n);
-                match self.const_get(&fr.cref, *name) { Some(v) => { ver.set(self.ver.get()); *cell.borrow_mut() = v.clone(); Ok(v) } None => self.err("NameError", format!("uninitialized constant {}", name.str())) }
+                match self.const_get(&fr.cref, *name) { Some(v) => { ver.set(self.ver.get()); *cell.borrow_mut() = v.clone(); Ok(v) } None => self.unknown("NameError", format!("uninitialized constant {}", name.str()), *name, &Nil) }
             }
             N::DStr(p) => { let mut o = String::new(); for x in p { match &x.k { N::Str(t, _) => o.push_str(t), _ => { let v = self.eval(x, env, fr)?; self.to_s_into(&v, &mut o)?; } } } Ok(Value::string(o)) }
             N::DSym(p) => { let mut o = String::new(); for x in p { let v = self.eval(x, env, fr)?; self.to_s_into(&v, &mut o)?; } Ok(Value::sym(&o)) }
@@ -557,7 +624,7 @@ impl Interp {
             N::AttrAsgn(b, name, safe) => { let r = self.eval(&b.0, env, fr)?; if *safe && matches!(r, Nil) { return Ok(Nil); } let v = self.eval(&b.1, env, fr)?; self.mark(n); self.send(&r, *name, std::slice::from_ref(&v), None)?; Ok(v) }
             N::IdxAsgn(b) => { let r = self.eval(&b.0, env, fr)?; let mut a = self.args(&b.1, env, fr)?; let v = self.eval(&b.2, env, fr)?; a.push(v.clone()); self.mark(n); self.idx_set(&r, a)?; Ok(v) }
             N::OpAsgn(b, op) => {
-                let kind = match op.0 { s::op_add => Some(Op::Add), s::op_sub => Some(Op::Sub), s::op_mul => Some(Op::Mul), s::op_div => Some(Op::Div), s::op_mod => Some(Op::Mod), _ => None };
+                let kind = match op.0 { s::op_add => Some(Op::Add), s::op_sub => Some(Op::Sub), s::op_mul => Some(Op::Mul), s::op_div => Some(Op::Div), s::op_mod => Some(Op::Mod), s::op_shl => Some(Op::Shl), s::op_shr => Some(Op::Shr), s::op_and => Some(Op::And), s::op_or => Some(Op::Or), s::op_xor => Some(Op::Xor), _ => None };
                 self.op_asgn(&b.0, env, fr, &mut |cur| {
                     let r = self.eval(&b.1, env, fr)?;
                     if let (Int(x), Int(y), Some(Op::Add)) = (&cur, &r, kind) { if let Some(z) = x.checked_add(*y) { return Ok(Some(Int(z))); } }
@@ -672,9 +739,11 @@ impl Interp {
         self.write(&format!("      expected: {w}\n      got:      {g}\n"));
         Err(Ctrl::Stop)
     }
-    #[inline(always)] fn mark(&self, n: &Node) { if n.line < 1 << 24 { self.line.set(n.line); } }
+    #[inline(always)] fn mark(&self, n: &Node) { if n.line < SYSTEM { self.line.set(n.line); self.exact.set(true); } }
     /// Remembers the innermost script line of a fresh error.
-    #[inline] fn mark_err(&self, n: &Node, r: &Res) { if let Err(Ctrl::Raise(Obj(o))) = r { if n.line < 1 << 24 && !matches!(o.get(Sym2(s::located)), Bool(true)) { o.set(intern("line"), Int(n.line as i64)); o.set(Sym2(s::located), Bool(true)); } } }
+    #[inline] fn mark_err(&self, n: &Node, r: &Res) { if let Err(Ctrl::Raise(Obj(o))) = r { if n.line < SYSTEM { if !matches!(o.get(Sym2(s::located)), Bool(true)) { o.set(intern("line"), Int(n.line as i64)); o.set(Sym2(s::located), Bool(true)); } self.trace(o, Int(n.line as i64)); } } }
+    /// Adds a step to the way of an error: the line of a call or the name of a method that was left.
+    fn trace(&self, o: &ObjT, v: Value) { match o.get(intern("trace")) { Arr(l) => { let mut l = l.borrow_mut(); if l.len() < 5000 && !(matches!(v, Int(_)) && matches!(l.last(), Some(Int(_)))) { l.push(v); } } _ => o.set(intern("trace"), Value::arr(vec![v])) } }
 
     pub fn case_eq(&self, pat: &Value, v: &Value) -> Res<bool> {
         Ok(match pat {
@@ -692,8 +761,13 @@ impl Interp {
         Ok(m)
     }
     /// Runs source text (file, prelude or `eval`).
-    pub fn run(&self, src: &str, hi: u32, me: &Value, cref: &Rc<ClassT>) -> Res {
-        let c = match crate::parser::parse(src, hi) { Ok(c) => c, Err(e) => return self.err("SyntaxError", e) };
+    /// `name` is the file, or None for the prelude and `eval`.
+    pub fn run(&self, src: &str, name: Option<&str>, me: &Value, cref: &Rc<ClassT>) -> Res {
+        let hi = match name { Some(n) => { let mut l = self.sources.borrow_mut(); l.push((n.into(), src.into())); (l.len() as u32 - 1) << FILE_SHIFT } None => SYSTEM };
+        let c = match crate::parser::parse(src, hi) {
+            Ok(p) => { if name.is_some() { self.names.borrow_mut().extend(p.names); } p.code }
+            Err(e) => { let x = self.exc("SyntaxError", crate::errors::syntax(name.unwrap_or("eval"), src, &e)); if let Obj(o) = &x { o.set(intern("rendered"), Bool(name.is_some())); } return Err(Ctrl::Raise(x)); }
+        };
         let fr = Rc::new(Frame { self_: me.clone(), cref: cref.clone(), block: None, id: self.id(), meth: None, args: vec![], public_def: true });
         let r = match self.eval(&c.body, &Env::new(c.nslots, None), &fr) { Err(Ctrl::Return(i, v)) if i == fr.id => Ok(v), x => x };
         r

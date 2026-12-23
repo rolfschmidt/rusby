@@ -1,0 +1,7 @@
+module Util
+  def self.first_big(list)
+    list.detect { |v| v.siez > 2 }
+  end
+end
+
+puts Util.first_big(%w[a b])

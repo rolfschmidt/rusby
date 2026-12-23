@@ -1,0 +1,13 @@
+class A
+  def one
+    foo(1, 2
+  end
+
+  def two
+    [1, 2}
+  end
+
+  def three
+    1 +
+  end
+end

@@ -22,12 +22,13 @@ const OPS: &[&str] = &["**=","<=>","===","...","<<=",">>=","&&=","||=","&.","**"
 
 pub struct Lexer { pub src: Vec<char>, pub p: usize, line: u32, heredocs: Vec<(usize, String, bool, bool)>, nl_skip_to: Option<usize> }
 
-type R<X> = Result<X, String>;
+use crate::errors::Oops;
+type R<X> = Result<X, Box<Oops>>;
 
 impl Lexer {
     pub fn new(s: &str) -> Self { Lexer { src: s.chars().collect(), p: 0, line: 1, heredocs: vec![], nl_skip_to: None } }
     fn at(&self, o: usize) -> char { *self.src.get(self.p + o).unwrap_or(&'\0') }
-    fn err<X>(&self, m: &str) -> R<X> { Err(format!("line {}: {}", self.line, m)) }
+    fn err<X>(&self, m: &str) -> R<X> { Oops::new(self.p, self.line, m.into()) }
 
     pub fn tokens(&mut self, brace: bool) -> R<Vec<Tok>> {
         let mut out: Vec<Tok> = vec![];
@@ -231,7 +232,7 @@ impl Lexer {
         let mut i = self.nl_skip_to.unwrap_or_else(|| { let mut i = self.p; while i < self.src.len() && self.src[i] != '\n' { i += 1; } i + 1 });
         let mut lines: Vec<String> = vec![];
         loop {
-            if i >= self.src.len() { return self.err("unterminated heredoc"); }
+            if i >= self.src.len() { return self.err(&format!("heredoc without its end '{id}'")); }
             let mut l = String::new();
             while i < self.src.len() && self.src[i] != '\n' { l.push(self.src[i]); i += 1; }
             i += 1;
@@ -252,10 +253,11 @@ impl Lexer {
     }
     /// Reads up to the closing character. `interp` enables escapes and `#{}`.
     fn string(&mut self, close: char, open: Option<char>, interp: bool) -> R<Vec<Part>> {
+        let (pos, line) = (self.p.saturating_sub(1), self.line);
         let mut parts = vec![]; let mut s = String::new(); let mut depth = 0;
         let regex = close == '/' ;
         loop {
-            if self.p >= self.src.len() { return self.err("unterminated string"); }
+            if self.p >= self.src.len() { return Oops::new(pos, line, if close == '/' { "regular expression without its end".into() } else { format!("text without its closing {close}") }); }
             let c = self.at(0);
             if c == '\n' { self.line += 1; }
             if Some(c) == open { depth += 1; }

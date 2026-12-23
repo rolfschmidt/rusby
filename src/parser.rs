@@ -1,26 +1,32 @@
 //! Recursive descent parser. Resolves local variables while parsing.
 use crate::ast::*;
+use crate::errors::{line_of, Oops};
 use crate::lexer::{Lexer, Part, Tok, T};
 use crate::value::{intern, s, Id, Value};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 struct Scope { vars: Vec<(String, bool)>, block: bool, explicit: bool, nump: usize, it: bool, zsuper: bool }
 
-pub struct Parser { toks: Vec<Tok>, p: usize, scopes: Vec<Scope>, no_do: bool, loops: Vec<bool>, stmt_start: usize, src: Rc<Vec<char>>, hi: u32 }
+pub struct Parser { toks: Vec<Tok>, p: usize, scopes: Vec<Scope>, no_do: bool, loops: Vec<bool>, stmt_start: usize, src: Rc<Vec<char>>, hi: u32, names: HashSet<String>,
+    /// Blocks that wait for their `end`, as word and token
+    open: Vec<(&'static str, Tok)>, suspect: Option<(&'static str, Tok)>, class_level: usize, errors: Vec<Box<Oops>> }
 
-type R<X = Node> = Result<X, String>;
+type R<X = Node> = Result<X, Box<Oops>>;
 
 /// Parses a whole file or an `eval` string. `hi` marks line numbers of the prelude.
-pub fn parse(src: &str, hi: u32) -> R<Code> {
+pub struct Parsed { pub code: Code, pub names: HashSet<String> }
+pub fn parse(src: &str, hi: u32) -> Result<Parsed, Vec<Box<Oops>>> {
     let mut lx = Lexer::new(src);
-    let toks = lx.tokens(false)?;
-    let mut p = Parser { toks, p: 0, scopes: vec![], no_do: false, loops: vec![false], stmt_start: usize::MAX, src: Rc::new(lx.src), hi };
+    let toks = lx.tokens(false).map_err(|e| vec![e])?;
+    let mut p = Parser { toks, p: 0, scopes: vec![], no_do: false, loops: vec![false], stmt_start: usize::MAX, src: Rc::new(lx.src), hi, names: HashSet::new(), open: vec![], suspect: None, class_level: 0, errors: vec![] };
     p.push(false, true);
-    let body = p.stmts(&[])?;
-    if !p.is(&T::Eof) { return p.unexpected(); }
-    let sc = p.scopes.pop().unwrap();
-    Ok(Code { params: Params::default(), body, nslots: sc.vars.len(), zsuper: false })
+    let r = p.stmts(&[]).and_then(|b| if p.is(&T::Eof) { Ok(b) } else { p.unexpected() });
+    match r {
+        Ok(body) if p.errors.is_empty() => { let sc = p.scopes.pop().unwrap(); Ok(Parsed { code: Code { params: Params::default(), body, nslots: sc.vars.len(), zsuper: false }, names: p.names }) }
+        r => { if let Err(e) = r { if !e.msg.is_empty() { p.errors.push(e); } } Err(p.errors) }
+    }
 }
 
 impl Parser {
@@ -34,9 +40,33 @@ impl Parser {
     fn acc(&mut self, o: &str) -> bool { if self.op(o) { self.adv(); true } else { false } }
     fn acck(&mut self, o: &str) -> bool { if self.kw(o) { self.adv(); true } else { false } }
     fn exp(&mut self, o: &str) -> R<()> { if self.acc(o) { Ok(()) } else { self.want(o) } }
-    fn expk(&mut self, o: &str) -> R<()> { if self.acck(o) { Ok(()) } else { self.want(o) } }
-    fn want<X>(&self, o: &str) -> R<X> { Err(format!("line {}: expected '{}', got {}", self.toks[self.p].line, o, show(self.t()))) }
-    fn unexpected<X>(&self) -> R<X> { Err(format!("line {}: unexpected {}", self.toks[self.p].line, show(self.t()))) }
+    fn expk(&mut self, o: &str) -> R<()> {
+        if !self.kw(o) { return self.want(o); }
+        if o == "end" {
+            let first = self.p == 0 || matches!(self.toks[self.p - 1].t, T::NL);
+            if let Some((k, t)) = self.open.pop() {
+                // an `end` further left than the line that opened the block belongs to an outer block
+                if first && self.suspect.is_none() && t.line != self.toks[self.p].line && self.indent(self.toks[self.p].pos) < self.indent(t.pos) { self.suspect = Some((k, t)); }
+            }
+        }
+        self.adv(); Ok(())
+    }
+    /// Leading spaces of the line around a position.
+    fn indent(&self, pos: usize) -> usize { let mut s = pos.min(self.src.len()); while s > 0 && self.src[s - 1] != '\n' { s -= 1; } self.src[s..].iter().take_while(|c| **c == ' ' || **c == '\t').count() }
+    fn want<X>(&self, o: &str) -> R<X> {
+        let t = &self.toks[self.p];
+        let mut e = Oops { pos: t.pos, line: t.line, msg: format!("expected '{o}', got {}", show(self.t())), hint: None };
+        if o == "end" {
+            let eof = self.is(&T::Eof);
+            if let Some((k, t)) = self.suspect.as_ref().filter(|_| eof).or(self.open.last()) { e.hint = Some((t.pos, t.line, format!("this '{k}' has no 'end'"))); }
+        } else if let Some(open) = match o { ")" => Some("("), "]" => Some("["), "}" => Some("{"), _ => None } {
+            let mut d = 0;
+            for t in self.toks[..self.p].iter().rev() { if t.t == T::Op(show_op(o)) { d += 1; } else if t.t == T::Op(open) { if d == 0 { e.hint = Some((t.pos, t.line, format!("this '{open}' is still open"))); break; } d -= 1; } }
+        }
+        Err(Box::new(e))
+    }
+    fn fail<X>(&self, line: u32, msg: &str) -> R<X> { let t = self.toks.iter().find(|t| t.line as usize == line_of(line)).unwrap_or(&self.toks[self.p]); Oops::new(t.pos, line_of(line) as u32, msg.into()) }
+    fn unexpected<X>(&self) -> R<X> { let t = &self.toks[self.p]; Oops::new(t.pos, t.line, format!("unexpected {}", show(self.t()))) }
     fn nl(&mut self) { while self.is(&T::NL) { self.adv(); } }
     fn line(&self) -> u32 { self.toks[self.p].line | self.hi }
 
@@ -54,6 +84,7 @@ impl Parser {
         (0, self.local(name))
     }
     fn local(&mut self, name: &str) -> u16 {
+        if !self.names.contains(name) { self.names.insert(name.into()); }
         let sc = self.scopes.last_mut().unwrap();
         sc.vars.push((name.into(), false));
         sc.vars.len() as u16 - 1
@@ -66,8 +97,22 @@ impl Parser {
         loop {
             self.nl();
             if self.is(&T::Eof) || matches!(self.t(), T::Kw(k) if end.contains(k)) || self.op("}") || self.op(")") { break; }
-            v.push(self.stmt()?);
-            if !self.is(&T::NL) && !self.is(&T::Eof) && !matches!(self.t(), T::Kw(k) if end.contains(k)) && !self.op("}") && !self.op(")") { return self.unexpected(); }
+            let start = self.p;
+            let level = (self.open.len(), self.scopes.len(), self.loops.len(), self.class_level);
+            let r = self.stmt().and_then(|s| {             if !self.is(&T::NL) && !self.is(&T::Eof) && !matches!(self.t(), T::Kw(k) if end.contains(k)) && !self.op("}") && !self.op(")") { return self.unexpected(); } Ok(s) });
+            match r {
+                Ok(s) => v.push(s),
+                // in a class body or on the top level go on with the next statement, so one run shows several errors
+                Err(e) if level.0 == level.3 => {
+                    let at_end = self.is(&T::Eof);
+                    if !e.msg.is_empty() { self.errors.push(e); }
+                    self.open.truncate(level.0); self.scopes.truncate(level.1); self.loops.truncate(level.2); self.class_level = level.3; self.no_do = false; self.stmt_start = usize::MAX; self.suspect = None;
+                    let ind = self.indent(self.toks[start].pos);
+                    let next = if at_end { None } else { (self.p + 1..self.toks.len()).find(|i| matches!(self.toks[i - 1].t, T::NL) && !matches!(self.toks[*i].t, T::Eof | T::NL | T::Kw("end" | "else" | "elsif" | "when" | "rescue" | "ensure") | T::Op(")" | "]" | "}")) && self.indent(self.toks[*i].pos) == ind) };
+                    match next { Some(i) => self.p = i, None => { self.p = self.toks.len() - 1; return Oops::new(0, 0, String::new()); } }
+                }
+                Err(e) => return Err(e),
+            }
         }
         Ok(match v.len() { 0 => Node { line, k: N::Nil }, 1 => v.pop().unwrap(), _ => Node { line, k: N::Seq(v) } })
     }
@@ -156,10 +201,10 @@ impl Parser {
                     None if c.args.is_empty() => { let (d, i) = self.declare(&c.name.str()); N::LAsgn(d, i, ph) }
                     Some(r) if c.name.0 == s::op_idx => N::IdxAsgn(Box::new((r, c.args, *ph))),
                     Some(r) if c.args.is_empty() => N::AttrAsgn(Box::new((r, *ph)), intern(&format!("{}=", c.name.str())), c.safe),
-                    _ => return Err(format!("line {}: cannot assign to this expression", line & 0xffffff)),
+                    _ => return self.fail(line, "cannot assign to this expression"),
                 }
             }
-            _ => return Err(format!("line {}: cannot assign to this expression", line & 0xffffff)),
+            _ => return self.fail(line, "cannot assign to this expression"),
         };
         Ok(Node { line, k })
     }
@@ -228,6 +273,7 @@ impl Parser {
             let b = |a, b| Box::new((a, b));
             let k = match o {
                 "||" => N::Or(b(l, r)), "&&" => N::And(b(l, r)),
+                "<<" => N::Bin(Op::Shl, b(l, r), Site::default()), ">>" => N::Bin(Op::Shr, b(l, r), Site::default()), "&" => N::Bin(Op::And, b(l, r), Site::default()), "|" => N::Bin(Op::Or, b(l, r), Site::default()), "^" => N::Bin(Op::Xor, b(l, r), Site::default()),
                 "+" => N::Bin(Op::Add, b(l, r), Site::default()), "-" => N::Bin(Op::Sub, b(l, r), Site::default()), "*" => N::Bin(Op::Mul, b(l, r), Site::default()),
                 "/" => N::Bin(Op::Div, b(l, r), Site::default()), "%" => N::Bin(Op::Mod, b(l, r), Site::default()),
                 "<" => N::Bin(Op::Lt, b(l, r), Site::default()), ">" => N::Bin(Op::Gt, b(l, r), Site::default()), "<=" => N::Bin(Op::Le, b(l, r), Site::default()), ">=" => N::Bin(Op::Ge, b(l, r), Site::default()),
@@ -327,11 +373,11 @@ impl Parser {
         } else { args = vec![]; blk = BlockArg::None; parens = false; }
         let blk = if let BlockArg::None = blk { self.block_opt()? } else { blk };
         let simple = args.iter().all(|a| !matches!(a.k, N::Splat(_) | N::Kwargs(_)));
-        Ok(Node { line, k: N::Call(Box::new(Call { recv, name: sym, args, simple, blk, safe, parens, site: Site::default() })) })
+        Ok(Node { line, k: N::Call(Box::new(Call { recv, name: sym, kwfast: kwfast(&args), args, simple, blk, safe, parens, site: Site::default() })) })
     }
     fn block_opt(&mut self) -> R<BlockArg> {
         if self.op("{") { self.adv(); return Ok(BlockArg::Code(self.block_body("}")?)); }
-        if self.kw("do") && !self.no_do { self.adv(); return Ok(BlockArg::Code(self.block_body("end")?)); }
+        if self.kw("do") && !self.no_do { self.open.push(("do", self.toks[self.p].clone())); self.adv(); return Ok(BlockArg::Code(self.block_body("end")?)); }
         Ok(BlockArg::None)
     }
     fn block_body(&mut self, end: &str) -> R<Rc<Code>> {
@@ -356,6 +402,10 @@ impl Parser {
         for k in params.kw.iter_mut() { k.3 = sc.vars[k.1 as usize].1; }
         params.plain = if params.opt.is_empty() && params.rest.is_none() && params.post.is_empty() && params.kw.is_empty() && params.kwrest.is_none() && params.block.is_none()
             && params.req.iter().enumerate().all(|(i, p)| matches!(p, PT::Slot(s) if *s as usize == i)) { Some(params.req.len()) } else { None };
+        if params.rest.is_none() && params.kw.is_empty() && params.kwrest.is_none() && params.block.is_none() {
+            let slot = |p: &PT| if let PT::Slot(i) = p { Some(*i) } else { None };
+            params.slots = params.req.iter().map(slot).chain(params.opt.iter().map(|o| Some(o.0))).chain(params.post.iter().map(slot)).collect();
+        }
         if sc.zsuper && sc.block { if let Some(o) = self.scopes.last_mut() { o.zsuper = true; } }
         Ok(Rc::new(Code { params, body, nslots: sc.vars.len(), zsuper: sc.zsuper }))
     }
@@ -526,7 +576,7 @@ impl Parser {
             T::Op("[") => { let a = self.args("]")?; self.exp("]")?; mk(N::Array(a.into_iter().map(|n| if let N::Kwargs(p) = n.k { Node { line, k: N::Hash(p) } } else { n }).collect())) }
             T::Op("{") => {
                 let a = self.args("}")?; self.exp("}")?;
-                match a.into_iter().next() { None => mk(N::Hash(vec![])), Some(Node { k: N::Kwargs(p), .. }) => mk(N::Hash(p)), _ => Err(format!("line {}: invalid hash", line & 0xffffff)) }
+                match a.into_iter().next() { None => mk(N::Hash(vec![])), Some(Node { k: N::Kwargs(p), .. }) => mk(N::Hash(p)), _ => self.fail(line, "invalid hash") }
             }
             T::Op("->") => {
                 self.push(true, true);
@@ -534,7 +584,7 @@ impl Parser {
                 if self.acc("(") { ps = self.params(")")?; self.exp(")")?; } else if !self.op("{") && !self.kw("do") { ps = self.params("{")?; }
                 let nd = std::mem::replace(&mut self.no_do, false);
                 self.loops.push(false);
-                let end = if self.acc("{") { "}" } else { self.expk("do")?; "end" };
+                let end = if self.acc("{") { "}" } else { self.open.push(("do", self.toks[self.p].clone())); self.expk("do")?; "end" };
                 let c = self.finish_code(ps, end)?;
                 self.no_do = nd; self.loops.pop();
                 mk(N::Lambda(c))
@@ -580,7 +630,7 @@ impl Parser {
                 let src: String = self.src[self.toks[from].pos..self.toks[eq].pos].iter().collect();
                 return Ok(Node { line, k: N::Test(b, src.trim().to_string()) });
             }
-            return Err(format!("line {}: a test needs the form `test call == expected`", line & 0xffffff));
+            return self.fail(line, "a test needs the form `test call == expected`");
         }
         self.call_rest(None, &name, false, line)
     }
@@ -620,6 +670,7 @@ impl Parser {
         Ok(Node { line, k: N::If(Box::new((c, t, e))) })
     }
     fn keyword(&mut self, k: &'static str, line: u32, sp_after: bool) -> R {
+        if matches!(k, "if" | "unless" | "while" | "until" | "case" | "begin" | "def" | "class" | "module") { let t = self.toks[self.p - 1].clone(); self.open.push((k, t)); }
         let nd = std::mem::replace(&mut self.no_do, false);
         let ss = self.stmt_start;
         let r = self.keyword2(k, line, sp_after, nd);
@@ -703,8 +754,10 @@ impl Parser {
         }
     }
     fn scoped_body(&mut self) -> R<Rc<Code>> {
+        let level = std::mem::replace(&mut self.class_level, self.open.len());
         self.push(false, true); self.loops.push(false);
         let c = self.finish_code(Params::default(), "end");
+        self.class_level = level;
         self.loops.pop();
         c
     }
@@ -732,10 +785,15 @@ impl Parser {
     }
 }
 
+/// Plain arguments followed by `name: value` pairs only.
+fn kwfast(a: &[Node]) -> bool {
+    let Some((l, r)) = a.split_last() else { return false };
+    matches!(&l.k, N::Kwargs(p) if p.iter().all(|x| matches!(x.0.k, N::Lit(Value::Sym(_))))) && r.iter().all(|x| !matches!(x.k, N::Splat(_)))
+}
 fn str_node(s: &str) -> N { N::Str(s.into(), Value::frozen(s)) }
 fn call(recv: Option<Node>, name: Id, args: Vec<Node>, blk: BlockArg, parens: bool) -> N {
     let simple = args.iter().all(|a| !matches!(a.k, N::Splat(_) | N::Kwargs(_)));
-    N::Call(Box::new(Call { recv, name, args, simple, blk, safe: false, parens, site: Site::default() }))
+    N::Call(Box::new(Call { recv, name, kwfast: kwfast(&args), args, simple, blk, safe: false, parens, site: Site::default() }))
 }
 fn konst(scope: Option<Node>, n: &str) -> N { N::Const(scope.map(Box::new), intern(n), Cell::new(0), RefCell::new(Value::Nil)) }
 fn set_value(t: &mut Node, v: Node) {
@@ -744,6 +802,7 @@ fn set_value(t: &mut Node, v: Node) {
         N::AttrAsgn(b, ..) => b.1 = v, N::IdxAsgn(b) => b.2 = v, _ => unreachable!(),
     }
 }
+fn show_op(o: &str) -> &'static str { match o { ")" => ")", "]" => "]", _ => "}" } }
 fn show(t: &T) -> String {
     match t { T::NL => "end of line".into(), T::Eof => "end of file".into(), T::Kw(k) => format!("'{k}'"), T::Op(k) => format!("'{k}'"), T::Ident(s) | T::Const(s) => format!("'{s}'"), T::Label(s) => format!("'{s}:'"), T::Str(_) => "a string".into(), x => format!("{x:?}") }
 }

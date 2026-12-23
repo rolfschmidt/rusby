@@ -1,0 +1,2 @@
+m = "ab".to_map
+m.shortest_path(1)

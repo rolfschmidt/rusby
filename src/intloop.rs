@@ -33,7 +33,7 @@ impl Compiler {
         let r = match &n.k {
             N::LVar(d, i) => self.var(*d, *i)?,
             N::Lit(Int(i)) => { let r = want.unwrap_or_else(|| self.tmp()); self.code.push(I::Const(r, *i)); return Some(r); }
-            N::Bin(op @ (Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod), b, _) => { let x = self.expr(&b.0, None)?; let y = self.expr(&b.1, None)?; let r = want.unwrap_or_else(|| self.tmp()); self.code.push(I::Bin(*op, r, x, y)); return Some(r); }
+            N::Bin(op @ (Op::And | Op::Or | Op::Xor | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod), b, _) => { let x = self.expr(&b.0, None)?; let y = self.expr(&b.1, None)?; let r = want.unwrap_or_else(|| self.tmp()); self.code.push(I::Bin(*op, r, x, y)); return Some(r); }
             _ => return None,
         };
         if let Some(w) = want { if w != r { self.code.push(I::Mov(w, r)); } return Some(w); }
@@ -106,7 +106,7 @@ impl Interp {
                 I::Bin(op, o, a, b) => {
                     let (x, y) = (r[*a as usize], r[*b as usize]);
                     let v = match op {
-                        Op::Add => x.checked_add(y), Op::Sub => x.checked_sub(y), Op::Mul => x.checked_mul(y),
+                        Op::Add => x.checked_add(y), Op::Sub => x.checked_sub(y), Op::Mul => x.checked_mul(y), Op::And => Some(x & y), Op::Or => Some(x | y), Op::Xor => Some(x ^ y),
                         _ if y == 0 => break true,
                         Op::Div => x.checked_div(y).map(|q| if x % y != 0 && ((x < 0) != (y < 0)) { q - 1 } else { q }),
                         _ => x.checked_rem(y).map(|m| if m != 0 && ((m < 0) != (y < 0)) { m + y } else { m }),

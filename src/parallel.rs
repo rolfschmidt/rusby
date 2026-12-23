@@ -45,7 +45,7 @@ impl Interp {
                             let ok = r.is_ok();
                             if let Err(x) = r {
                                 e.clear();
-                                let x = match x { Ctrl::Raise(x) => x, _ => self.exc("StandardError", "Parallel: break, return or exit is not possible here".into()) };
+                                let x = match x { Ctrl::Raise(x) => x, _ => self.exc("StandardError", "Parallel: break, return or exit is not possible here".into()) }; if let Obj(o) = &x { o.iv.borrow_mut().retain(|v| &*v.0.str() != "receiver"); }
                                 if self.pack(&x, ids, &mut e, 0).is_err() { e.clear(); let _ = self.pack(&self.exc("StandardError", self.to_s(&x).unwrap_or_default()), ids, &mut e, 0); }
                                 next.store(items.len(), SeqCst);
                             }

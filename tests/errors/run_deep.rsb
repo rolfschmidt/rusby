@@ -1,0 +1,5 @@
+def deep(n)
+  deep(n + 1) if n < 40
+  raise ArgumentError, "too deep" if n == 40
+end
+deep(0)

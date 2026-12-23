@@ -124,6 +124,14 @@ impl Interp {
                 (Str(a), Str(b)) => { let (mut a, b) = (a.s.borrow().clone(), b.s.borrow().clone()); while a.len() <= b.len() { if r.2 && a == b { break; } if !f(Value::str(&a), None)? || a == b { break; } a = succ(&a); } }
                 _ => return self.err("TypeError", "can't iterate over this range"),
             },
+            // these only look at the next elements, so a search can stop early
+            Enum(e) if matches!((&e.0, e.1 .0), (Arr(_), s::each_cons | s::each_slice | s::each | s::map | s::select)) || matches!(e.1 .0, s::each_with_index) => {
+                match (&e.0, e.1 .0) {
+                    (Arr(l), s::each_cons | s::each_slice) => { let n = self.int(e.2.get(0))?; if n < 1 { return self.err("ArgumentError", "invalid size"); } let n = n as usize; let cons = e.1 .0 == s::each_cons; let mut i = 0; loop { let w = { let l = l.borrow(); if i >= l.len() || cons && i + n > l.len() { break; } l[i..(i + n).min(l.len())].to_vec() }; if !f(Value::arr(w), None)? { break; } i += if cons { 1 } else { n }; } }
+                    (_, s::each_with_index) => { let mut i = -1; self.iter(&e.0, &mut |a, b| { i += 1; f(pair(a, b), Some(Int(i))) })?; }
+                    _ => self.iter(&e.0, f)?,
+                }
+            }
             Enum(_) | Obj(_) => {
                 let o: Rc<RefCell<Vec<(Value, Option<Value>)>>> = Default::default(); let o2 = o.clone();
                 let b = ProcT::native(move |_, a| { o2.borrow_mut().push((a.get(0).cloned().unwrap_or(Nil), a.get(1).cloned())); Ok(Nil) });
@@ -214,7 +222,7 @@ impl Interp {
             s::method => { let m = intern(&self.strg(a.get(0))?); let r = r.clone(); Proc(ProcT::native(move |i, a| i.send_any(&r, m, a, None))) }
             s::instance_variable_get => self.iv_get(r, intern(self.strg(a.get(0))?.trim_start_matches('@'))), s::instance_variable_set => { self.iv_set(r, intern(self.strg(a.get(0))?.trim_start_matches('@')), a[1].clone())?; a[1].clone() }
             s::instance_variables => match r { Obj(o) => Value::arr(o.iv.borrow().iter().map(|x| Value::sym(&format!("@{}", x.0.str()))).collect()), _ => Value::arr(vec![]) },
-            s::instance_eval | s::instance_exec => match (a.get(0), b) { (Some(Str(t)), None) => { let t = t.s.borrow().clone(); self.run(&t, 1 << 25, r, match r { Class(c) => c, _ => self.class_of(r) })? } (_, Some(b)) => self.call_self(b, r, None, if a.is_empty() { std::slice::from_ref(r) } else { a })?, _ => return self.err("ArgumentError", "no block given") },
+            s::instance_eval | s::instance_exec => match (a.get(0), b) { (Some(Str(t)), None) => { let t = t.s.borrow().clone(); self.run(&t, None, r, match r { Class(c) => c, _ => self.class_of(r) })? } (_, Some(b)) => self.call_self(b, r, None, if a.is_empty() { std::slice::from_ref(r) } else { a })?, _ => return self.err("ArgumentError", "no block given") },
             s::to_enum | s::each_entry => Enum(Rc::new((r.clone(), if a.is_empty() { Sym2(s::each) } else { intern(&self.strg(a.get(0))?) }, vec![]))),
             s::instance_variable_defined_q => Bool(!matches!(self.iv_get(r, intern(self.strg(a.get(0))?.trim_start_matches('@'))), Nil)),
             _ => return Ok(None),
@@ -284,7 +292,7 @@ impl Interp {
     }
     fn slen(&self, t: &StrT) -> i64 { if t.is_ascii() { t.s.borrow().len() as i64 } else { t.s.borrow().chars().count() as i64 } }
     /// Range to (start, length) for a collection of `n` elements.
-    fn span(&self, q: &(Value, Value, bool), n: i64) -> Res<Option<(i64, i64)>> {
+    pub fn span(&self, q: &(Value, Value, bool), n: i64) -> Res<Option<(i64, i64)>> {
         let a = match &q.0 { Nil => 0, x => self.int(Some(x))? }; let e = match &q.1 { Nil => n - 1, x => { let e = self.int(Some(x))?; let e = if e < 0 { e + n } else { e }; if q.2 { e - 1 } else { e } } };
         let a = if a < 0 { a + n } else { a }; if a < 0 || a > n { return Ok(None); }
         Ok(Some((a, (e.min(n - 1) - a + 1).max(0))))
@@ -719,7 +727,7 @@ impl Interp {
 
     // ---- objects and classes
     fn obj_m(&self, r: &Value, o: &ObjT, n: Id, a: &[Value], _b: Blk) -> Opt {
-        if o.class.is_a(k::EXC as u32) { match n.0 { s::initialize => { o.set(Sym2(s::message), a.get(0).cloned().unwrap_or_else(|| Value::str(&o.class.name.str()))); ok!(Nil) } s::message | s::full_message => ok!(Value::string(self.to_s(&o.get(Sym2(s::message)))?)), s::backtrace => ok!(Value::arr(vec![Value::string(format!("line {}", self.to_s(&o.get(intern("line")))?))])), _ => {} } }
+        if o.class.is_a(k::EXC as u32) { match n.0 { s::initialize => { o.set(Sym2(s::message), a.get(0).cloned().unwrap_or_else(|| Value::str(&o.class.name.str()))); ok!(Nil) } s::message | s::full_message => ok!(Value::string(self.to_s(&o.get(Sym2(s::message)))?)), s::backtrace => ok!(Value::arr(vec![Value::string(format!("line {}", if let Int(l) = o.get(intern("line")) { crate::errors::line_of(l as u32) } else { 0 }))])), _ => {} } }
         if let Some(f) = o.class.struct_fields() {
             match n.0 {
                 s::initialize => { let (p, kw) = self.opts(a); if let (Some(h), true) = (&kw, p.is_empty()) { for x in &f { o.set(*x, h.m.borrow().get(&Sym(*x)).cloned().unwrap_or(Nil)); } } else { if a.len() > f.len() { return self.err("ArgumentError", "struct size differs"); } for (i, x) in f.iter().enumerate() { o.set(*x, a.get(i).cloned().unwrap_or(Nil)); } } ok!(Nil) }
@@ -755,13 +763,15 @@ impl Interp {
             s::op_eqq => ok!(Bool(self.case_eq(r, &a[0])?)), s::op_lt | s::op_le => { if let Class(o) = &a[0] { ok!(Bool(c.is_a(o.id) && (n.0 == s::op_le || c.id != o.id))) } }
             s::instance_methods | s::methods => ok!(Value::arr(c.methods.borrow().keys().map(|x| Sym(*x)).collect())), s::method_defined_q | s::instance_method => { let m = intern(&self.strg(a.get(0))?); let mut l = vec![]; self.mro(c, &mut l); ok!(Bool(l.iter().any(|x| x.methods.borrow().contains_key(&m)))) }
             s::const_get => { let n = intern(&self.strg(a.get(0))?); ok!(match self.const_get(c, n) { Some(v) => v, None => return self.err("NameError", format!("uninitialized constant {}", n.str())) }) }
-            s::class_eval | s::module_eval | s::class_exec => { if let Some(b) = b { ok!(self.call_self(b, r, Some(c.clone()), &[])?) } let t = self.strg(a.get(0))?; ok!(self.run(&t, 1 << 25, r, c)?) }
+            s::class_eval | s::module_eval | s::class_exec => { if let Some(b) = b { ok!(self.call_self(b, r, Some(c.clone()), &[])?) } let t = self.strg(a.get(0))?; ok!(self.run(&t, None, r, c)?) }
             s::class_variable_get => ok!(c.cv.borrow().get(&intern(self.strg(a.get(0))?.trim_start_matches('@'))).cloned().unwrap_or(Nil)), s::allocate => ok!(Obj(Rc::new(ObjT { class: c.clone(), iv: Default::default() }))),
             s::members => if let Some(f) = c.struct_fields() { ok!(Value::arr(f.iter().map(|x| Sym(*x)).collect())) },
             s::op_idx if c.struct_fields().is_some() || id == k::VEC => return self.class_m(r, c, Sym2(s::new), a, b),
             _ => {}
         }
         if matches!(n.0, s::file | s::file_test | s::test_q | s::part2_q | s::all_chars) { let fr = Rc::new(Frame { self_: r.clone(), cref: c.clone(), block: None, id: 0, meth: None, args: vec![], public_def: true }); return self.kernel(n, a, b, &fr); }
+        // `Map.init_map` comes from Hash
+        if let Some(p) = &c.sup { if (c.id as usize) < self.core.len() && p.id != 0 || id == k::MAP { return self.class_m(&Class(p.clone()), p, n, a, b); } }
         let f = |i: usize| -> Res<f64> { match a.get(i).and_then(float) { Some(x) => Ok(x), None => self.err("TypeError", "number expected") } };
         ok!(match (&*cn, n.0) {
             ("Set", s::op_idx) => Value::set_of(a.iter().cloned()), ("Array", s::wrap) => match &a[0] { Arr(_) => a[0].clone(), Nil => Value::arr(vec![]), x => Value::arr(vec![x.clone()]) }, ("Array", s::op_idx) => Value::arr(a.to_vec()),
@@ -800,7 +810,7 @@ impl Interp {
             s::rand | s::srand => match a.get(0) { None => Float((self.rand() >> 10) as f64 / (1u64 << 53) as f64), Some(Int(i)) if *i > 0 => Int((self.rand() % *i as u64) as i64), Some(Range(q)) => match (&q.0, &q.1) { (Int(x), Int(y)) => Int(x + (self.rand() % (y - x + 1) as u64) as i64), (x, y) => { let (x, y) = (Num::of(x).unwrap_or(Num::I(0)).f(), Num::of(y).unwrap_or(Num::I(1)).f()); Float(x + (y - x) * ((self.rand() >> 10) as f64 / (1u64 << 53) as f64)) } }, _ => Int(0) },
             s::format | s::sprintf => Value::string(self.format(&self.strg(a.get(0))?, &a[1..])?), s::printf => { let t = self.format(&self.strg(a.get(0))?, &a[1..])?; self.write(&t); Nil }
             s::Integer => match &a[0] { Str(t) => { let t = t.s.borrow(); match BigInt::parse(t.trim(), 10) { Some(b) => b.value(), None => return self.err("ArgumentError", format!("invalid value for Integer(): {t:?}")) } } x => self.send(x, Sym2(s::to_i), &[], None)? }, s::Float => match &a[0] { Str(t) => match t.s.borrow().trim().parse() { Ok(f) => Float(f), Err(_) => return self.err("ArgumentError", "invalid value for Float()") }, x => self.send(x, Sym2(s::to_f), &[], None)? }, s::String => Value::string(self.to_s(&a[0])?), s::Array => Value::arr(self.to_vec(&a[0])?),
-            s::eval => { let t = self.strg(a.get(0))?; self.run(&t, 1 << 25, me, &fr.cref)? } s::exit | s::abort => return Err(Ctrl::Stop), s::sleep => { if let Some(x) = a.get(0).and_then(Num::of) { std::thread::sleep(std::time::Duration::from_secs_f64(x.f())); } Nil } s::binding => me.clone(), s::gets => Nil,
+            s::eval => { let t = self.strg(a.get(0))?; self.run(&t, None, me, &fr.cref)? } s::exit | s::abort => return Err(Ctrl::Stop), s::sleep => { if let Some(x) = a.get(0).and_then(Num::of) { std::thread::sleep(std::time::Duration::from_secs_f64(x.f())); } Nil } s::binding => me.clone(), s::gets => Nil,
             s::catch => { let tag = a.get(0).cloned().unwrap_or(Nil); match self.call1(self.need(b)?, tag.clone()) { Err(Ctrl::Throw(q)) if q.0 == tag => q.1, x => x? } } s::throw => return Err(Ctrl::Throw(Box::new((a[0].clone(), a.get(1).cloned().unwrap_or(Nil))))),
             s::require | s::require_relative | s::load => Bool(self.require(&self.strg(a.get(0))?)?),
             s::attr_accessor | s::attr_reader | s::attr_writer => { let c = cls(); for x in a { let m = intern(&self.strg(Some(x))?); let t = if fr.public_def { &c.methods } else { &c.smethods }; if n.0 != s::attr_writer { t.borrow_mut().insert(m, Rc::new(Method { name: m, body: MBody::Get(m), owner: c.id, cref: c.clone() })); } if n.0 != s::attr_reader { let w = intern(&format!("{}=", m.str())); t.borrow_mut().insert(w, Rc::new(Method { name: w, body: MBody::Set(m), owner: c.id, cref: c.clone() })); } } self.bump(); Nil }
@@ -820,7 +830,7 @@ impl Interp {
     fn block_id(&self, b: Blk) -> i64 { match b.map(|b| &b.body) { Some(PBody::Code(c)) => Rc::as_ptr(c) as usize as i64, _ => 0 } }
     fn require(&self, n: &str) -> Res<bool> {
         let cur = self.cur_file.borrow().clone(); let dir = cur.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        for d in [dir.clone(), dir.join(".."), std::path::PathBuf::from(".")] { for e in ["", ".rsb", ".rb"] { let p = d.join(format!("{n}{e}")); if p.is_file() { let c = p.canonicalize().unwrap_or(p.clone()); if self.loaded.borrow().contains(&c) { return Ok(false); } self.loaded.borrow_mut().push(c); let t = std::fs::read_to_string(&p).unwrap_or_default(); *self.cur_file.borrow_mut() = p; let r = self.run(&t, 0, &self.main.clone(), &self.core[0]); *self.cur_file.borrow_mut() = cur; r?; return Ok(true); } } }
+        for d in [dir.clone(), dir.join(".."), std::path::PathBuf::from(".")] { for e in ["", ".rsb", ".rb"] { let p = d.join(format!("{n}{e}")); if p.is_file() { let c = p.canonicalize().unwrap_or(p.clone()); if self.loaded.borrow().contains(&c) { return Ok(false); } self.loaded.borrow_mut().push(c); let t = std::fs::read_to_string(&p).unwrap_or_default(); let file = p.to_string_lossy().into_owned(); *self.cur_file.borrow_mut() = p; let r = self.run(&t, Some(&file), &self.main.clone(), &self.core[0]); *self.cur_file.borrow_mut() = cur; r?; return Ok(true); } } }
         // gems are part of the core or not available, both are fine at this point
         if n.contains('/') && n.starts_with('.') { return self.err("StandardError", format!("cannot load such file -- {n}")); }
         Ok(false)
