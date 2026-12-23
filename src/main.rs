@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use value::{Ctrl, Value};
 
 const PRELUDE: &str = include_str!("prelude.rsb");
-const USAGE: &str = "usage: rusby FILE            run a script\n       rusby DIR             run all scripts of a folder, `rusby .` for the current one\n       rusby -e CODE         run code from the command line\n       rusby check FILE...   only check the syntax\n       rusby convert FILE    print a Ruby/RSpec solution with `test` lines\n       rusby update          pull the latest version and rebuild";
+const USAGE: &str = "usage: rusby FILE            run a script, the ending .rsb is optional\n       rusby DIR             run all scripts of a folder, `rusby .` for the current one\n       rusby -e CODE         run code from the command line\n       rusby check FILE...   only check the syntax\n       rusby convert FILE    print a Ruby/RSpec solution with `test` lines\n       rusby update          pull the latest version and rebuild";
 
 fn main() {
     // deep recursion is common in puzzles, so the interpreter gets its own big stack
@@ -19,7 +19,7 @@ fn read(f: &str) -> Result<String, i32> { std::fs::read_to_string(f).map(|t| t.r
 fn run_all(args: &[&str]) -> i32 {
     let mut files: Vec<PathBuf> = vec![];
     for a in args {
-        let p = PathBuf::from(a);
+        let p = PathBuf::from(script(a));
         if !p.is_dir() { files.push(p); continue; }
         let Ok(dir) = std::fs::read_dir(&p) else { eprintln!("{a}: cannot read folder"); return 2 };
         // day00 is the template for new days, helper.rsb is loaded by every script anyway
@@ -35,6 +35,8 @@ fn run_all(args: &[&str]) -> i32 {
     if !bad.is_empty() { println!("failed: {}", bad.join(", ")); }
     !bad.is_empty() as i32
 }
+/// `day01` means `day01.rsb`, unless a file or folder has exactly that name.
+fn script(name: &str) -> String { let full = format!("{name}.rsb"); if !std::path::Path::new(name).exists() && std::path::Path::new(&full).is_file() { full } else { name.to_string() } }
 fn run() -> i32 {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (code, path) = match a.iter().map(|x| x.as_str()).collect::<Vec<_>>()[..] {
@@ -54,7 +56,7 @@ fn run() -> i32 {
         }
         ["--version"] => { println!("rusby {}", env!("CARGO_PKG_VERSION")); return 0; }
         ref f if f.len() > 1 || std::path::Path::new(f[0]).is_dir() => return run_all(f),
-        [f, ..] => match read(f) { Ok(t) => (t, f.to_string()), Err(e) => return e },
+        [f, ..] => { let f = script(f); match read(&f) { Ok(t) => (t, f), Err(e) => return e } },
     };
     let i = interp::Interp::new(PathBuf::from(&path));
     let main = i.main.clone();
