@@ -1076,7 +1076,7 @@ These work as in Ruby or Rails. Operators are not listed.
 
 With practically the same code, rusby is on average about 2.6 times as fast as Ruby 4.0.10. Compared are the Ruby
 solutions in [advent-of-code](https://github.com/rolfschmidt/advent-of-code) with their ports in
-[advent-of-prompt](https://github.com/rolfschmidt/advent-of-prompt).
+[rusby-benchmark](https://github.com/rolfschmidt/rusby-benchmark).
 
 | Year | Parts | Ruby | rusby | Factor |
 |:----:|------:|-----:|------:|-------:|
