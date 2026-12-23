@@ -55,6 +55,11 @@ pub struct Vec2T { pub x: Cell<Num>, pub y: Cell<Num>, pub frozen: Cell<bool> }
 pub struct StrT { pub s: RefCell<Text>, ascii: Cell<u8>, pub frozen: Cell<bool>, hash: Cell<u64> }
 impl StrT {
     pub fn is_ascii(&self) -> bool { if self.ascii.get() == 0 { self.ascii.set(if self.s.borrow().is_ascii() { 1 } else { 2 }); } self.ascii.get() == 1 }
+    /// Adds a text at the end. What is known about its characters stays.
+    pub fn append(&self, x: &StrT) {
+        let plain = self.ascii.get() == 1 && x.is_ascii(); if std::ptr::eq(self, x) { let y = x.s.borrow().string(); self.s.borrow_mut().push_str(&y); } else { self.s.borrow_mut().push_str(&x.s.borrow()); }
+        self.touch(); if plain { self.ascii.set(1); }
+    }
     /// Has to be called after every change.
     pub fn touch(&self) { self.ascii.set(0); self.hash.set(0); }
 }
@@ -333,11 +338,16 @@ impl Table {
 #[inline] pub fn all_plain(l: &[Value]) -> bool { !wide::counted(words(l)) }
 /// Sum of a list of integers, None if something else is in between or the result is too big for this way.
 #[inline] pub fn quick_sum(l: &[Value]) -> Option<i64> { if l.len() > 1 << 16 { None } else { wide::sum(words(l), kind_of(&Int(0))) } }
+/// Two lists one after the other.
+pub fn chain(a: &[Value], b: &[Value]) -> Vec<Value> { let mut v = Vec::with_capacity(a.len() + b.len()); copy_to(a, &mut v); copy_to(b, &mut v); v }
 /// Copy of a list, plain values as a whole.
-pub fn copy(l: &[Value]) -> Vec<Value> {
-    let mut v: Vec<Value> = Vec::with_capacity(l.len());
-    unsafe { std::ptr::copy_nonoverlapping(l.as_ptr(), v.as_mut_ptr(), l.len()); if !all_plain(l) { for x in l { if !x.plain() { *x.count() += 1; } } } v.set_len(l.len()); } v
+pub fn copy(l: &[Value]) -> Vec<Value> { let mut v = Vec::with_capacity(l.len()); copy_to(l, &mut v); v }
+fn copy_to(l: &[Value], v: &mut Vec<Value>) {
+    let n = v.len(); debug_assert!(v.capacity() >= n + l.len());
+    unsafe { std::ptr::copy_nonoverlapping(l.as_ptr(), v.as_mut_ptr().add(n), l.len()); if !all_plain(l) { for x in l { if !x.plain() { *x.count() += 1; } } } v.set_len(n + l.len()); }
 }
+/// Are all entries equal? The common kinds right here.
+pub fn same_list(a: &[Value], b: &[Value]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|(x, y)| match (x, y) { (Int(x), Int(y)) => x == y, (Str(x), Str(y)) => same_str(x, y), (Vec2(x), Vec2(y)) => same_vec(x, y), _ => x == y }) }
 /// Keys are equal like in `eql?`, the common kinds first.
 #[inline(always)] fn same_key(a: &Value, b: &Value) -> bool {
     match (a, b) { (Int(x), Int(y)) => x == y, (Sym(x), Sym(y)) => x == y, (Str(x), Str(y)) => same_str(x, y), (Vec2(x), Vec2(y)) => same_vec(x, y), (Int(_), Sym(_) | Str(_) | Vec2(_)) | (Sym(_) | Str(_) | Vec2(_), Int(_)) => false, _ => a == b }

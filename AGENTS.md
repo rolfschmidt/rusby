@@ -123,7 +123,7 @@ single part should be faster than in Ruby.
 
 ### State
 
-December 2026: 8.2 times as fast as Ruby 4.0.10 over all years, 2.0 times as fast as Ruby with YJIT before the JIT was added
+December 2026: 8.7 times as fast as Ruby 4.0.10 over all years, 2.0 times as fast as Ruby with YJIT before the JIT was added
 (not measured again since). `bench.sh` in `rusby-benchmark` prints the current numbers. All times come from a laptop (Ryzen AI Max+ PRO 395, WSL). Its clock
 changes a lot, so compare two versions in cycles (`perf stat -e cycles:u`), not in seconds.
 
@@ -168,6 +168,8 @@ Measured before methods became a part of the machine code.
 | Search in texts with 32 instead of 16 bytes, what is ASCII stays ASCII after `sub` | 2024/09 1.3 times as fast |
 | Places that ran for the first time after the translation get a second one | 2024/07 1.1 times as fast, everything where part 2 uses other branches than part 1 |
 | Expressions with integers in registers (`quick`), vectors added without a detour | 2022/23 1.3 times, 2022/15 and 2019/16 1.1 times as fast |
+| Texts put together without a `String` in between, long ones compared at a few places first | 2015/10 1.9 times, 2017/06 1.7 times as fast |
+| `case` with every kind of pattern in machine code, `Math.sqrt` and MD5 without looking for the class by name | 2025/08 1.4 times, 2017/16 1.1 times as fast |
 | Reference counters and `==` of objects in machine code | 1.3 times as fast in a loop that compares objects |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
 | `BigInt::parse` with 18 digits at once | 2019/11 from 30 s to 3 s |
@@ -199,6 +201,9 @@ Found while comparing, none of them matters for a solution so far:
 - A method at the top level such as `def div(a, b)` hides the core method `Integer#div`.
 - `1 == object` and `list.include?(1)` never ask an own `==` of the object, only the left side is asked.
 - `"\0".inspect` shows `"\0"` instead of `"\u0000"`.
+- `case x when 1 then ...` has to be written over several lines.
+- A change of a frozen object raises a `RuntimeError`, there is no `FrozenError`.
+- `Comparable === 3` and `Enumerable === []` are false.
 - `2 & 0.5` calculates instead of raising a `TypeError`.
 - Entries of a `Heap` that are equal come out in another order than from `rb_heap`.
 - `rusby doc NAME | head` ends with a panic (broken pipe).
@@ -210,7 +215,7 @@ Found while comparing, none of them matters for a solution so far:
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

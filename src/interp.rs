@@ -1170,7 +1170,7 @@ impl Interp {
 
     pub fn case_eq(&self, pat: &Value, v: &Value) -> Res<bool> {
         Ok(match pat {
-            Class(c) => { let mut l = vec![]; self.mro(self.class_of(v), &mut l); l.iter().any(|x| x.id == c.id) }
+            Class(c) => { let k = self.class_of(v); if k.id == c.id || k.is_a(c.id) { true } else { let mut l = vec![]; self.mro(k, &mut l); l.iter().any(|x| x.id == c.id) } }
             Range(_) => self.send(pat, Sym2(s::include_q), std::slice::from_ref(v), None)?.truthy(),
             Regex(r) => match v { Str(t) => self.do_match(r, &t.s.borrow())?.truthy(), Sym(t) => r.is_match(&t.str()), _ => false },
             Proc(p) => self.call1(p, v.clone())?.truthy(),

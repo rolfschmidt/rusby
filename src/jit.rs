@@ -119,6 +119,7 @@ extern "C" fn h_bin(it: &Interp, n: &Node, l: *mut Value, t: u64, p: u64) -> Two
     if let (Vec2(a), Vec2(b), N::Bin(op @ (Op::Add | Op::Sub), ..), false) = unsafe { (&*l, &*std::mem::ManuallyDrop::new(val(t, p)), &n.k, it.redef.get()) } { if let (Num::I(ax), Num::I(ay), Num::I(bx), Num::I(by)) = (a.x.get(), a.y.get(), b.x.get(), b.y.get()) {
         let r = if *op == Op::Add { ax.checked_add(bx).zip(ay.checked_add(by)) } else { ax.checked_sub(bx).zip(ay.checked_sub(by)) }; if let Some((x, y)) = r { unsafe { l.read().discard(); val(t, p).discard(); } return two(Ok(Value::vi(x, y))); }
     } }
+    if let (Str(a), Str(b), N::Bin(Op::Add, ..), false) = unsafe { (&*l, &*std::mem::ManuallyDrop::new(val(t, p)), &n.k, it.redef.get()) } { let r = Value::string(crate::text::join(&a.s.borrow(), &b.s.borrow())); unsafe { l.read().discard(); val(t, p).discard(); } return two(Ok(r)); }
     if let N::Bin(op @ (Op::Eq | Op::Ne), ..) = &n.k { let (a, b) = unsafe { (&*l, &*std::mem::ManuallyDrop::new(val(t, p))) }; if !matches!(a, Obj(_) | Z3(_)) && !matches!(b, Obj(_) | Z3(_)) && !it.redef.get() { let e = a == b; unsafe { l.read().discard(); val(t, p).discard(); } return two(Ok(Bool(e == (*op == Op::Eq)))); } }
     // two objects of a class without an own `==`
     if let (N::Bin(op @ (Op::Eq | Op::Ne), _, s), Obj(a), Obj(b)) = (&n.k, unsafe { &*l }, unsafe { &*std::mem::ManuallyDrop::new(val(t, p)) }) { if s.key.get() == (a.class.id, it.ver.get()) && s.core.get() && !it.redef.get() {
@@ -153,7 +154,8 @@ extern "C" fn h_call(it: &Interp, n: &Node, fr: &Rc<Frame>, l: Option<&Value>, a
 /// `l << x` and `l >> x`, takes over the right side.
 extern "C" fn h_shift(it: &Interp, n: &Node, l: &Value, t: u64, p: u64, void: u64) -> Two {
     let N::Bin(op, _, site) = &n.k else { unreachable!() }; let r = unsafe { val(t, p) };
-    match (l, &r) { (Arr(a), _) if *op == Op::Shl && !it.redef.get() => { a.borrow_mut().push(r); return two(Ok(if void != 0 { Nil } else { l.clone() })); } (Int(x), Int(y)) => if let Some(v) = Interp::int_op(*op, *x, *y) { return two(Ok(v)); }, _ => {} }
+    match (l, &r) { (Str(a), Str(b)) if *op == Op::Shl && !it.redef.get() && !a.frozen.get() => { a.append(b); r.discard(); return two(Ok(if void != 0 { Nil } else { l.clone() })); }
+        (Arr(a), _) if *op == Op::Shl && !it.redef.get() => { a.borrow_mut().push(r); return two(Ok(if void != 0 { Nil } else { l.clone() })); } (Int(x), Int(y)) => if let Some(v) = Interp::int_op(*op, *x, *y) { return two(Ok(v)); }, _ => {} }
     it.mark(n); two(it.bin(*op, l.clone(), r, site))
 }
 /// A new text for every run, the script may change it.
@@ -501,7 +503,8 @@ impl Jit {
                 self.a.cmp_imm(RAX, NEXT as i32); self.a.jcc(JE, next); self.a.cmp_imm(RAX, self.err); self.a.jcc(JE, outer);
                 self.a.bind(brk);
             }
-            N::Case(Some(v), whens, els) if whens.iter().all(|w| w.0.iter().all(|p| matches!(p.k, N::Lit(_) | N::Str(..)))) => self.case(v, whens, |j, n| j.expr(n), els),
+            N::Case(Some(v), whens, els) if whens.iter().all(|w| w.0.iter().all(|p| !matches!(p.k, N::Splat(_)))) => self.case(v, whens, |j, n| j.expr(n), els),
+            N::Case(None, whens, els) if whens.iter().all(|w| w.0.iter().all(|p| !matches!(p.k, N::Splat(_)))) => self.case_if(whens, |j, n| j.expr(n), els),
             _ => self.other(n, false),
         }
     }
@@ -519,7 +522,16 @@ impl Jit {
         for (l, n) in to { self.a.bind(l); self.drop_keep(k); body(self, n); self.a.jmp(end); }
         self.a.bind(end);
     }
-    fn when(&mut self, p: &Node, k: usize, hit: L) { let (N::Lit(v) | N::Str(_, v)) = &p.k else { unreachable!() }; self.a.mov(RDI, RBX); self.a.imm(RSI, v as P as i64); self.a.lea(RDX, RSP, slot(k)); self.a.call(f!(h_when, (&Interp, &Value, &Value))); self.check(); self.a.b.extend([0x84, 0xd2]); self.a.jcc(JNE, hit); }
+    /// `case` without a value: the conditions one after the other.
+    fn case_if(&mut self, whens: &[(Vec<Node>, Node)], body: fn(&mut Jit, &Node), els: &Node) {
+        self.native += 1; let end = self.a.label(); let mut to = vec![]; for w in whens { let hit = self.a.label(); for p in &w.0 { self.cond(p, true, hit); } to.push((hit, &w.1)); }
+        body(self, els); self.a.jmp(end); for (l, n) in to { self.a.bind(l); body(self, n); self.a.jmp(end); } self.a.bind(end);
+    }
+    fn when(&mut self, p: &Node, k: usize, hit: L) {
+        let (N::Lit(v) | N::Str(_, v)) = &p.k else {
+            // anything else is calculated first: a class, a range, a regular expression
+            self.expr(p); let q = self.push(); self.a.mov(RDI, RBX); self.a.lea(RSI, RSP, slot(q)); self.a.lea(RDX, RSP, slot(k)); self.a.call(f!(h_when, (&Interp, &Value, &Value))); self.release(&[Arg::Slot(q)]); self.check(); self.a.b.extend([0x84, 0xd2]); self.a.jcc(JNE, hit); return;
+        }; self.a.mov(RDI, RBX); self.a.imm(RSI, v as P as i64); self.a.lea(RDX, RSP, slot(k)); self.a.call(f!(h_when, (&Interp, &Value, &Value))); self.check(); self.a.b.extend([0x84, 0xd2]); self.a.jcc(JNE, hit); }
     fn leave(&mut self, v: &Option<Box<Node>>) { match v { Some(v) if self.void => { self.stmt(v); self.nil(); } Some(v) => self.expr(v), None => self.nil() } let l = self.exit; self.a.jmp(l); }
     /// Calls whose receiver and argument can be prepared here. The others have a shortcut that wants to see the nodes.
     fn simple(&self, c: &Call) -> bool {
@@ -567,7 +579,8 @@ impl Jit {
                 self.native += 1; let l = self.arg(&b.0, pure_(&b.1[0]) && pure_(&b.2)); self.expr(&b.1[0]); let k = self.push(); self.expr(&b.2); self.live -= 1;
                 self.put(n, &l, k); self.release(&[l]); self.check();
             }
-            N::Case(Some(v), whens, els) if whens.iter().all(|w| w.0.iter().all(|p| matches!(p.k, N::Lit(_) | N::Str(..)))) => self.case(v, whens, |j, n| j.stmt(n), els),
+            N::Case(Some(v), whens, els) if whens.iter().all(|w| w.0.iter().all(|p| !matches!(p.k, N::Splat(_)))) => self.case(v, whens, |j, n| j.stmt(n), els),
+            N::Case(None, whens, els) if whens.iter().all(|w| w.0.iter().all(|p| !matches!(p.k, N::Splat(_)))) => self.case_if(whens, |j, n| j.stmt(n), els),
             N::And(b) => { let end = self.a.label(); self.cond(&b.0, false, end); self.stmt(&b.1); self.a.bind(end); }
             N::Or(b) => { let end = self.a.label(); self.cond(&b.0, true, end); self.stmt(&b.1); self.a.bind(end); }
             N::Call(c) if self.can_inline(c) => self.block_loop(n, c, true),

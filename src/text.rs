@@ -26,7 +26,9 @@ impl Text {
     /// A copy as `String`. `to_string` would take the slow way through the formatting of Rust.
     #[inline] pub fn string(&self) -> String { String::from(&**self) }
     pub fn clear(&mut self) { *self = Text { w: [0; 3] }; }
-    #[inline(always)] pub fn same(&self, o: &Text) -> bool { if self.is_long() { o.is_long() && **self == **o } else { self.w == o.w } }
+    #[inline(always)] pub fn same(&self, o: &Text) -> bool { if self.is_long() { o.is_long() && self.w[1] == o.w[1] && self.same_long(o) } else { self.w == o.w } }
+    /// Long texts that differ mostly do so at the start, at the end or in the middle, that is cheaper than to compare all of them.
+    #[inline] fn same_long(&self, o: &Text) -> bool { let n = self.w[1] as usize; let f = |t: &Text, i: usize| unsafe { ((t.w[0] as *const u8).add(i) as *const u64).read_unaligned() }; [n - 8, n / 2, n / 4, 0].iter().all(|i| f(self, *i) == f(o, *i)) && **self == **o }
     /// The words of a short text, they are different for different texts.
     #[inline(always)] pub fn short(&self) -> Option<[u64; 3]> { if self.is_long() { None } else { Some(self.w) } }
 }
@@ -46,6 +48,8 @@ impl Ord for Text { #[inline] fn cmp(&self, o: &Text) -> std::cmp::Ordering { if
 impl Deref for Text { type Target = str; #[inline(always)] fn deref(&self) -> &str { unsafe { let (p, n) = if self.is_long() { (self.w[0] as *const u8, self.w[1] as usize) } else { (self.w.as_ptr() as *const u8, (self.w[2] >> 56) as usize) }; std::str::from_utf8_unchecked(std::slice::from_raw_parts(p, n)) } } }
 impl Drop for Text { #[inline(always)] fn drop(&mut self) { if self.is_long() { drop(self.take()); } } }
 impl From<String> for Text { #[inline] fn from(s: String) -> Text { if s.len() > FIT { Text::long(s) } else { Text::new(&s) } } }
+/// Both together, without a `String` in between if the result is short.
+pub fn join(a: &str, b: &str) -> Text { if a.len() + b.len() <= FIT { let mut t = Text::new(a); t.push_str(b); t } else { let mut s = String::with_capacity(a.len() + b.len()); s.push_str(a); s.push_str(b); Text::from(s) } }
 impl From<&str> for Text { #[inline(always)] fn from(s: &str) -> Text { Text::new(s) } }
 impl std::fmt::Display for Text { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.pad(self) } }
 impl std::fmt::Debug for Text { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { std::fmt::Debug::fmt(&**self, f) } }

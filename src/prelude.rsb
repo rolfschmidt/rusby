@@ -1690,9 +1690,11 @@ Vector3 = Struct.new(:x, :y, :z) do
   end
 
   def euclidean(pos)
-    sum_of_squares = self.to_a.zip(pos.to_a).map { |a_i, b_i| (a_i - b_i)**2 }.sum
-
-    Math.sqrt(sum_of_squares)
+    a, b, c = pos.to_a
+    a = x - a
+    b = y - b
+    c = z - c
+    Math.sqrt(a * a + b * b + c * c)
   end
 
   def normalize

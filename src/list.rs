@@ -58,4 +58,4 @@ impl Deref for List { type Target = [Value]; #[inline(always)] fn deref(&self) -
 impl DerefMut for List { #[inline(always)] fn deref_mut(&mut self) -> &mut [Value] { self.changed(); &mut self.v[self.head..] } }
 impl Default for List { fn default() -> List { vec![].into() } }
 impl From<Vec<Value>> for List { fn from(v: Vec<Value>) -> List { List { v, head: 0, sums: std::cell::Cell::new(std::ptr::null_mut()) } } }
-impl PartialEq for List { fn eq(&self, o: &List) -> bool { **self == **o } }
+impl PartialEq for List { fn eq(&self, o: &List) -> bool { crate::value::same_list(self, o) } }
