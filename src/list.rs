@@ -8,7 +8,7 @@ pub struct List { v: Vec<Value>, head: usize, /// see `slice_sum`, null for most
 struct Sums { work: i64, at: Vec<i64> }
 
 impl List {
-    pub const VEC: usize = std::mem::offset_of!(List, v); pub const HEAD: usize = std::mem::offset_of!(List, head); pub const SUMS: usize = std::mem::offset_of!(List, sums);
+    pub const VEC: usize = std::mem::offset_of!(List, v); pub const HEAD: usize = std::mem::offset_of!(List, head); pub const SUMS: usize = std::mem::offset_of!(List, sums); pub const AT: usize = std::mem::offset_of!(Sums, at);
     /// Forgets the sums, the list is about to change.
     #[inline(always)] fn changed(&mut self) { if !self.sums.get().is_null() { self.forget(); } }
     #[inline(never)] fn forget(&mut self) { drop(unsafe { Box::from_raw(self.sums.replace(std::ptr::null_mut())) }); }

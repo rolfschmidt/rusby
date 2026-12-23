@@ -1,0 +1,66 @@
+# compared with Ruby: sums of parts of a list
+def part(l, a, b) = l[a..b].sum
+def open_part(l, a, b) = l[a...b].sum
+def plus(l, a, b, t) = t + l[a..b].sum * 2
+def deep(m, y, a, b) = m[y][a..b].sum
+def loops(m, a, b)
+  t = 0
+  (a..b).each { |y| t += m[y][a..b].sum }
+  t
+end
+long = (0..99).map { |i| (i * 37) % 101 - 50 }
+short = [4, -2, 9]
+map = (0..39).map { |y| (0..39).map { |x| (x * y) % 11 - 5 } }
+r = nil
+600.times { |i| r = [part(long, i % 50, i % 50 + 30), open_part(long, i % 50, 90), plus(long, 3, i % 100, i), deep(map, i % 40, i % 7, 39), loops(map, i % 10, 39), part(short, 0, i % 3)] }
+p r
+# all kinds of ends, compared with adding up one by one
+bad = 0
+(-3..102).each { |a| (-3..103).each { |b|
+  x = long[a..b]; y = long[a...b]
+  want = x && x.inject(0) { |s, v| s + v }; got = x ? part(long, a, b) : (part(long, a, b) rescue nil)
+  bad += 1 if want != got
+  want = y && y.inject(0) { |s, v| s + v }; got = y ? open_part(long, a, b) : (open_part(long, a, b) rescue nil)
+  bad += 1 if want != got
+} }
+p bad
+p part(long, 0, -1), part(long, -100, -1), open_part(long, 0, 0), open_part(long, 0, -1)
+p((part(long, 101, 105) rescue $!.class), part(long, 100, 105), part(long, 5, 2), part(long, 5, 4), part(long, -10, -1), part(short, 0, 100))
+# a change of the list in between
+t = []
+200.times do |i|
+  t << part(long, 0, 99)
+  case i % 8
+  when 0 then long[5] = i
+  when 1 then long << i
+  when 2 then long.shift
+  when 3 then long[7] += 3
+  when 4 then long.pop
+  when 5 then long.reverse!
+  when 6 then long.unshift(2)
+  when 7 then long.map! { |v| v + 1 }
+  end
+  t << part(long, 0, 99) << open_part(long, 3, 50)
+end
+p t.sum, t.last(6), long.sum
+c = long.dup; 9.times { part(long, 0, 99) }; c[0] += 1000; p part(c, 0, 9) - part(long, 0, 9)
+# something else than integers
+mixed = (0..49).map { |i| i.odd? ? i : i + 0.5 }; big = (0..49).map { |i| 2**61 + i }; huge = (0..49).map { |i| 2**70 + i }
+9.times { r = [part(mixed, 0, 40), part(big, 0, 1), part(big, 0, 40), part(huge, 0, 40), open_part(big, 5, 5)] }
+p r
+p((part(%w[a b], 0, 1) rescue $!.class), (part([1, nil], 0, 1) rescue $!.class), (part(nil, 0, 1) rescue $!.class), (part(long, nil, 1) rescue $!.class), part(long, 0.5, 2.9), (deep(map, 99, 0, 1) rescue $!.class))
+long[20] = 'x'; p((part(long, 0, 30) rescue $!.class), part(long, 0, 19)); long[20] = 1; p part(long, 0, 30)
+9.times { part(long, 0, 99) }; long[0] = 2**62; long[1] = 2**62; p part(long, 0, 1), part(long, 1, 2)
+# in one line with other things, in a condition, inside of a block that leaves
+def first_above(l, w, m)
+  l.each_index { |i| return i if l[i..i + w].sum > m }
+  nil
+end
+300.times { r = [first_above(map[7], 3, 9), first_above(map[7], 3, 999)] }
+p r
+class Row; def initialize(l) = @l = l; def [](r) = @l[r].map { |v| -v }; end
+p((part(Row.new([1, 2, 3]), 0, 1)), deep([Row.new([5, 6])], 0, 0, 1))
+def later(l) = l[0..2].sum
+500.times { r = later([1, 2, 3, 4]) }
+class Array; def sum = 'own'; end
+p r, later([1, 2, 3, 4]), part([1, 2], 0, 1), loops([[1]], 0, 0) rescue p $!.class

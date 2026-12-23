@@ -67,7 +67,7 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - A text remembers its hash until it changes, so every change has to call `touch`. A hash remembers its last hit (`last`) and tries the entry after it
   first while a script walks through the keys in the order in which they were added (`next`).
 - Taking elements off the front of a list only moves its start (`src/list.rs`). A list whose slices are added up again and again remembers sums from the start
-  (`slice_sum`), so every change of a list has to call `changed`.
+  (`slice_sum`), so every change of a list has to call `changed`. In machine code `l[a..b].sum` is then a subtraction (`num`).
 - Operators have short ways too, until a script defines one for a built-in type (`redef`).
 - `return x` and `next x` at the end of a body become plain values, guards like `next if a` become a branch (`tail` in the parser).
 - A method without blocks reuses its call frame, arguments go straight into its variables.
@@ -141,7 +141,7 @@ changes a lot, so compare two versions in cycles (`perf stat -e cycles:u`), not 
 | Recursion (`fib`) | 10 ns | 17 ns | 1 ns | |
 | 2 parts below 1 ms | | | | 2015/08 part 2 and 2026/08 part 1, the first runs before the JIT starts |
 
-Over a minute in Ruby: 2018/11 part 2 (41 s here, sums of many list slices), 2023/22 (15 s and 27 s), 2023/23 part 2 (15 s).
+Over a minute in Ruby: 2018/11 part 2, 2023/22 and 2023/23 part 2, `bench.sh` prints their times. They are not part of the factor.
 
 ### Where the time goes
 
@@ -178,6 +178,7 @@ Measured before methods became a part of the machine code.
 | Integer keys of a hash by position, attributes that hold objects and variables of a class in machine code | 2017/25 and 2018/09 1.3 times as fast |
 | `join` without a copy of the list, `text.chars.ints` without a text for every digit, short texts searched without preparation, `x.name \|\|= v` in machine code | 2015/11 1.7 times, 2018/14 1.4 times, 2019/13 1.3 times as fast |
 | Variables of blocks far outside looked up once per loop, `list[i][j]` without a reference for the list in between | 2015/15 1.4 times, 2022/14 1.3 times, 2023/14 1.2 times as fast |
+| Sums of slices as a subtraction in machine code | 2018/11 3.5 times as fast, about 6.7 s less |
 | Digits of a number without the whole text, fixed keys of a hash remembered per place, `sort_by`, `min_by`, `max_by`, `group_by` and `uniq` keep the variables of their block (`item`) | 2017/15 1.9 times as fast, small loops 1.7 to 4 times |
 | Methods started straight from machine code | 2024/07 and 2022/24 1.1 times as fast |
 | Reference counters and `==` of objects in machine code | 1.3 times as fast in a loop that compares objects |
@@ -189,6 +190,8 @@ Measured before methods became a part of the machine code.
 
 ### What did not help
 
+- Estimates that were too small for a round of their own: `dup` of a short list takes 54 cycles and all short core methods (`h_hot`) together 9 s over all
+  days. Without the four longest days machine code takes 17 s, checks of kinds 3.4 s and reference counters 3.8 s of that.
 - Asking for the entries of a list a few rounds ahead (`prefetcht0`): 2022/20 1.1 times as fast, but 2022/15 16 % and others 3 to 8 % slower.
 - MD5 with all rounds written out: only a few percent, every step waits for the one before.
 - Short texts without memory of their own brought little by themselves, because small blocks of memory are cheap here (`src/alloc.rs`). They pay off
@@ -225,6 +228,7 @@ Found while comparing, none of them matters for a solution so far:
 - `Comparable === 3` and `Enumerable === []` are false.
 - `"#{5}"` and `[5].join` do not ask an own `Integer#to_s`.
 - Endless recursion raises a `StandardError`, there is no `SystemStackError`.
+- `String#sum` is missing.
 - Sorting integers never asks an own `Integer#<=>`.
 - Core methods ignore arguments that are too many, `'x'.to_s(2)` raises no error.
 - `2 & 0.5` calculates instead of raising a `TypeError`.
@@ -238,7 +242,7 @@ Found while comparing, none of them matters for a solution so far:
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt`, `keys.txt`, `joins.txt`, `nested.txt`, `direct.txt`, `digits.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt`, `keys.txt`, `joins.txt`, `nested.txt`, `direct.txt`, `digits.txt`, `slices.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

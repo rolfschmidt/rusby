@@ -204,6 +204,10 @@ extern "C" fn h_shift(it: &Interp, n: &Node, l: &Value, t: u64, p: u64, void: u6
 extern "C" fn h_str(v: &Value) -> Two { let Str(s) = v else { unreachable!() }; two(Ok(Value::part(&**s.s.borrow(), s))) }
 /// Takes over both ends.
 extern "C" fn h_range_new(a: *mut Value, t: u64, p: u64, open: u64) -> Two { two(Ok(Range(Rc::new(unsafe { (a.read(), val(t, p), open != 0) })))) }
+/// Sum of `l[a..b]` for integers, the first value is 0 if the general way has to do it. Changes nothing, so it may run twice.
+extern "C" fn h_sum(it: &Interp, l: &Value, a: i64, b: i64, open: u64) -> Two {
+    if let Arr(x) = l { let x = x.borrow(); if let Ok(Some((i, w))) = it.span(&(Int(a), Int(b), open != 0), x.len() as i64) { if let Some(t) = x.slice_sum(i as usize, w as usize) { return Two(1, t as u64); } } } Two(0, 0)
+}
 /// `l[a..b].sum`, `size` and `length` without the list in between. Takes over both ends.
 extern "C" fn h_slice(it: &Interp, n: &Node, l: &Value, a: *mut Value, t: u64, p: u64) -> Two {
     let N::Call(c) = &n.k else { unreachable!() }; let Some(Node { k: N::Idx(b, site), .. }) = &c.recv else { unreachable!() }; let N::Range(_, _, open) = &b.1.k else { unreachable!() };
@@ -296,7 +300,8 @@ fn op_of(n: Id) -> Option<Op> { Some(match n.0 { s::op_add => Op::Add, s::op_sub
 
 /// Where things are inside of a list or an object, seen from the pointer in a value. The order of the fields is up to the
 /// compiler, so it is looked up once.
-#[derive(Clone, Copy)] struct Lay { ptr: i32, len: i32, head: i32, iv_ptr: i32, iv_len: i32, class: i32, id: i32, plain: i32, val: i32, size: i32, arr: i32, obj: i32, vec: i32, hash: i32, set: i32, sums: i32, str: i32, text: i32, z3: i32, x: i32, y: i32 }
+#[derive(Clone, Copy)] struct Lay { ptr: i32, len: i32, head: i32, iv_ptr: i32, iv_len: i32, class: i32, id: i32, plain: i32, val: i32, size: i32, arr: i32, obj: i32, vec: i32, hash: i32, set: i32, sums: i32, /// address and length of the sums from the start, see `List::slice_sum`
+    at: i32, at_len: i32, str: i32, text: i32, z3: i32, x: i32, y: i32 }
 fn lay(it: &Interp) -> Lay {
     thread_local! { static L: std::cell::OnceCell<Lay> = const { std::cell::OnceCell::new() }; }
     L.with(|l| *l.get_or_init(|| {
@@ -308,7 +313,7 @@ fn lay(it: &Interp) -> Lay {
         let c = Value::vec2(Num::I(1), Num::I(2)); let Vec2(q) = &c else { unreachable!() }; let base = start(&c);
         let cell: RefCell<Vec<(Id, Value)>> = RefCell::new(vec![]); let inner = cell.as_ptr() as usize - &cell as *const _ as usize; let iv = 16 + ObjT::IV + inner;
         let obj = kind(&it.main); let t = Value::str("a");
-        Lay { ptr: (list + List::VEC + p) as i32, len: (list + List::VEC + n) as i32, head: (list + List::HEAD) as i32, sums: (list + List::SUMS) as i32, iv_ptr: (iv + p) as i32, iv_len: (iv + n) as i32, class: (16 + ObjT::CLASS) as i32, id: (16 + ClassT::ID) as i32, plain: (16 + ClassT::PLAIN) as i32,
+        Lay { ptr: (list + List::VEC + p) as i32, len: (list + List::VEC + n) as i32, head: (list + List::HEAD) as i32, sums: (list + List::SUMS) as i32, at: (List::AT + p) as i32, at_len: (List::AT + n) as i32, iv_ptr: (iv + p) as i32, iv_len: (iv + n) as i32, class: (16 + ObjT::CLASS) as i32, id: (16 + ClassT::ID) as i32, plain: (16 + ClassT::PLAIN) as i32,
             val: std::mem::offset_of!((Id, Value), 1) as i32, size: std::mem::size_of::<(Id, Value)>() as i32, arr: kind(&a), obj, vec: kind(&c), str: kind(&t), text: (match &t { Str(s) => s.s.as_ptr() as usize, _ => unreachable!() } - start(&t)) as i32, z3: Value::Z3_KIND, hash: kind(&Value::hash(OMap::default())), set: kind(&Value::set(OMap::default())), x: (&q.x as *const _ as usize - base) as i32, y: (&q.y as *const _ as usize - base) as i32 }
     }))
 }
@@ -470,6 +475,9 @@ impl Jit {
                 let k = self.ends(a, b); self.a.mov(RSI, RAX); self.a.lea(RDI, RSP, slot(k)); self.a.imm(RCX, *open as i64); self.a.call(f!(h_range_new, (*mut Value, u64, u64, u64)));
             }
             N::Bin(Op::Shl | Op::Shr, ..) => self.shift(n, false),
+            N::Call(c) if c.name.0 == s::sum && !self.slow && matches!(&c.recv, Some(Node { k: N::Idx(b, _), .. }) if matches!(b.1.k, N::Range(..))) && {
+                let bail = self.quick(|j, c| j.num(n, c)); if let Some(bail) = bail { self.a.imm(RAX, INT as i64); self.behind(bail, |j| j.expr(n)); } bail.is_some()
+            } => {}
             N::Call(c) if matches!(c.name.0, s::sum | s::size | s::length) && c.simple && !c.safe && c.args.is_empty() && matches!(c.blk, BlockArg::None) && matches!(&c.recv, Some(Node { k: N::Idx(b, _), .. }) if matches!(b.1.k, N::Range(..))) => {
                 let Some(Node { k: N::Idx(b, _), .. }) = &c.recv else { unreachable!() }; let N::Range(x, y, _) = &b.1.k else { unreachable!() };
                 self.native += 1; let stay = |x: &Option<Box<Node>>| x.as_ref().map_or(true, |x| pure_(x)); let l = self.arg(&b.0, stay(x) && stay(y)); let k = self.ends(x, y);
@@ -987,6 +995,21 @@ impl Jit {
             N::If(b) => { let (no, end) = (self.a.label(), self.a.label()); self.is(&b.0, false, no, c)?; self.num(&b.1, c)?; self.a.jmp(end); self.a.bind(no); self.num(&b.2, c)?; self.a.bind(end); }
             N::Idx(b, _) => {
                 self.unchanged(c); self.deep(b, c)?; self.a.cmp_mem(R8, 0, INT); self.a.jcc(JNE, c.bail); self.a.load(RDX, R8, 8);
+            }
+            // the sum of a part of a list: if the sums from the start are known it is the difference of two of them
+            N::Call(k) if k.name.0 == s::sum && k.simple && !k.safe && k.args.is_empty() && matches!(k.blk, BlockArg::None) && matches!(&k.recv, Some(Node { k: N::Idx(b, _), .. }) if matches!(b.1.k, N::Range(Some(_), Some(_), _))) => {
+                let Some(Node { k: N::Idx(b, _), .. }) = &k.recv else { unreachable!() }; let N::Range(Some(from), Some(to), open) = &b.1.k else { unreachable!() };
+                if !it.core_only(&it.empty, k.name, &k.site) { return None; } self.same_version(c); self.unchanged(c);
+                self.num(from, c)?; let p = self.hold(); self.num(to, c)?; let q = self.hold();
+                match &b.0.k { N::LVar(d, i) => { let at = self.place_at(*d, *i, c)?; let (r, o) = self.at_place(at); self.a.lea(R8, r, o); } N::Idx(b, _) => self.deep(b, c)?, _ => return None }
+                self.a.cmp_mem(R8, 0, y.arr); self.a.jcc(JNE, c.bail);
+                let (slow, end) = (self.a.label(), self.a.label()); self.a.load(RDI, R8, 8); self.a.load(RSI, RDI, y.sums); self.a.rr(&[0x85], RSI, RSI); self.a.jcc(JE, slow);
+                self.a.load(RAX, RSP, slot(p) + 8); self.a.load(RCX, RSP, slot(q) + 8); if !*open { self.a.rr(&[0x85], RCX, RCX); self.a.jcc(JS, slow); self.a.lea(RCX, RCX, 1); } // -1 would become 0
+                // compared without a sign, so negative ones are too big as well. The sums have one entry more than the list, or none at all
+                self.a.rm(0x3b, RAX, RSI, y.at_len); self.a.jcc(JAE, slow); self.a.rm(0x3b, RCX, RSI, y.at_len); self.a.jcc(JAE, slow); self.a.rr(&[0x39], RAX, RCX); self.a.jcc(JL, slow);
+                self.a.shl(RAX, 3); self.a.rm(0x03, RAX, RSI, y.at); self.a.shl(RCX, 3); self.a.rm(0x03, RCX, RSI, y.at); self.a.load(RDX, RCX, 0); self.a.rm(0x2b, RDX, RAX, 0); self.a.jmp(end);
+                self.a.bind(slow); self.a.mov(RSI, R8); self.a.mov(RDI, RBX); self.a.load(RDX, RSP, slot(p) + 8); self.a.load(RCX, RSP, slot(q) + 8); self.a.imm(R8, *open as i64);
+                self.a.call(f!(h_sum, (&Interp, &Value, i64, i64, u64))); self.a.rr(&[0x85], RAX, RAX); self.a.jcc(JE, c.bail); self.a.bind(end); self.live = p;
             }
             N::Call(k) if k.simple && !k.safe && matches!(k.blk, BlockArg::None) => {
                 let (class, ver) = k.site.key.get(); if ver != it.ver.get() { return None; } self.same_version(c);
