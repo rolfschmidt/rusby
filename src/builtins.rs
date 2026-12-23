@@ -32,7 +32,7 @@ pub fn to_i(s: &str, base: u32) -> Option<i64> {
     Some(if neg { -n } else { n })
 }
 /// Appends an integer, two digits at a time.
-fn push_int(o: &mut String, i: i64) { digits(i, |t| o.push_str(t)) }
+fn push_int(o: &mut String, i: i64) { digits(i, |t| crate::text::add(o, t)) }
 pub fn int_text(i: i64) -> Value { digits(i, |t| Value::ascii(t)) }
 fn digits<T>(i: i64, f: impl FnOnce(&str) -> T) -> T {
     const D: [u8; 200] = { let mut d = [0; 200]; let mut i = 0; while i < 100 { d[i * 2] = b'0' + (i / 10) as u8; d[i * 2 + 1] = b'0' + (i % 10) as u8; i += 1; } d };
@@ -80,7 +80,7 @@ impl Interp {
     pub fn to_s(&self, v: &Value) -> Res<String> { let mut o = String::new(); self.to_s_into(v, &mut o)?; Ok(o) }
     pub fn to_s_into(&self, v: &Value, o: &mut String) -> Res<()> {
         match v {
-            Str(s) => o.push_str(&s.s.borrow()), Int(i) => push_int(o, *i), Nil => {} Sym(s) => o.push_str(&s.str()), Bool(b) => o.push_str(if *b { "true" } else { "false" }), Float(f) => o.push_str(&fmt_f(*f)), Big(b) => o.push_str(&b.text(10)), Dec(d) => o.push_str(&d.text()),
+            Str(s) => crate::text::add(o, &s.s.borrow()), Int(i) => push_int(o, *i), Nil => {} Sym(s) => o.push_str(&s.str()), Bool(b) => o.push_str(if *b { "true" } else { "false" }), Float(f) => o.push_str(&fmt_f(*f)), Big(b) => o.push_str(&b.text(10)), Dec(d) => o.push_str(&d.text()),
             Vec2(p) => { self.to_s_into(&p.x.get().v(), o)?; o.push('_'); self.to_s_into(&p.y.get().v(), o)?; }
             Class(c) => o.push_str(&c.name.str()), Z3(x) => o.push_str(&self.z3_str(x)?),
             Match(m) => self.to_s_into(&m.g(0), o)?,
@@ -144,7 +144,7 @@ impl Interp {
                 // descending ranges walk downwards, as patched in helper.rb
                 (Int(a), b) => { let b = match b { Int(b) => *b, Float(b) if b.is_infinite() => i64::MAX, Float(b) => b.floor() as i64, _ => return self.err("TypeError", "can't iterate over this range") };
                     if *a < b { let e = if r.2 { b - 1 } else { b }; let mut i = *a; while i <= e { if !f(Int(i), None)? { break; } i += 1; } } else { let e = if r.2 { b + 1 } else { b }; let mut i = *a; while i >= e { if !f(Int(i), None)? { break; } i -= 1; } } }
-                (Str(a), Str(b)) => { let (mut a, b) = (a.s.borrow().to_string(), b.s.borrow().to_string()); while a.len() <= b.len() { if r.2 && a == b { break; } if !f(Value::str(&a), None)? || a == b { break; } a = succ(&a); } }
+                (Str(a), Str(b)) => { let (mut a, b) = (a.s.borrow().string(), b.s.borrow().string()); while a.len() <= b.len() { if r.2 && a == b { break; } if !f(Value::str(&a), None)? || a == b { break; } a = succ(&a); } }
                 _ => return self.err("TypeError", "can't iterate over this range"),
             },
             // these only look at the next elements, so a search can stop early
@@ -183,6 +183,7 @@ impl Interp {
     fn sort(&self, l: &mut [Value], b: Blk) -> Res<()> {
         let mut e = None;
         if b.is_none() && l.iter().all(|x| matches!(x, Int(_))) { l.sort_by_key(|x| if let Int(i) = x { *i } else { 0 }); return Ok(()); }
+        if b.is_none() && l.iter().all(|x| matches!(x, Str(_))) { l.sort_by(|x, y| if let (Str(x), Str(y)) = (x, y) { x.s.borrow().cmp(&y.s.borrow()) } else { Ordering::Equal }); return Ok(()); }
         l.sort_by(|x, y| { if e.is_some() { return Ordering::Equal; } let r = match b { Some(b) => self.call(b, &[x.clone(), y.clone()]).and_then(|v| self.cmp(&v, &Int(0))), None => self.cmp(x, y) }; r.unwrap_or_else(|x| { e = Some(x); Ordering::Equal }) });
         match e { Some(e) => Err(e), None => Ok(()) }
     }
@@ -219,7 +220,7 @@ impl Interp {
     }
     fn blank(&self, v: &Value) -> Res<bool> { Ok(match v { Nil | Bool(false) => true, Str(s) => s.s.borrow().trim().is_empty(), Arr(a) => a.borrow().is_empty(), Hash(h) | Set(h) => h.m.borrow().len() == 0, Heap(h) => h.v.borrow().is_empty(), Obj(_) if self.find(v, Sym2(s::empty_q)).is_some() => self.send(v, Sym2(s::empty_q), &[], None)?.truthy(), _ => false }) }
     fn int(&self, v: Option<&Value>) -> Res<i64> { match v { Some(Int(i)) => Ok(*i), Some(Float(f)) => Ok(*f as i64), Some(x) => self.err("TypeError", format!("no implicit conversion of {} into Integer", self.inspect(x)?)), None => self.err("ArgumentError", "wrong number of arguments") } }
-    fn strg(&self, v: Option<&Value>) -> Res<String> { match v { Some(Str(s)) => Ok(s.s.borrow().to_string()), Some(Sym(s)) => Ok(s.str().to_string()), Some(x) => self.err("TypeError", format!("no implicit conversion of {} into String", self.inspect(x)?)), None => self.err("ArgumentError", "wrong number of arguments") } }
+    fn strg(&self, v: Option<&Value>) -> Res<String> { match v { Some(Str(s)) => Ok(s.s.borrow().string()), Some(Sym(s)) => Ok(s.str().to_string()), Some(x) => self.err("TypeError", format!("no implicit conversion of {} into String", self.inspect(x)?)), None => self.err("ArgumentError", "wrong number of arguments") } }
     fn need<'a>(&self, b: Blk<'a>) -> Res<&'a Rc<ProcT>> { match b { Some(b) => Ok(b), None => self.err("ArgumentError", "no block given") } }
     pub fn add(&self, a: &Value, b: &Value) -> Res { if let (Int(x), Int(y)) = (a, b) { return match x.checked_add(*y) { Some(z) => Ok(Int(z)), None => self.big_op(Sym2(s::op_add), a, b) }; } self.send(a, Sym2(s::op_add), std::slice::from_ref(b), None) }
     /// Splits off a trailing options hash.
@@ -269,7 +270,7 @@ impl Interp {
             s::method => { let m = intern(&self.strg(a.get(0))?); let r = r.clone(); Proc(ProcT::native(move |i, a| i.send_any(&r, m, a, None))) }
             s::instance_variable_get => self.iv_get(r, intern(self.strg(a.get(0))?.trim_start_matches('@'))), s::instance_variable_set => { self.iv_set(r, intern(self.strg(a.get(0))?.trim_start_matches('@')), a[1].clone())?; a[1].clone() }
             s::instance_variables => match r { Obj(o) => Value::arr(o.iv.borrow().iter().map(|x| Value::sym(&format!("@{}", x.0.str()))).collect()), _ => Value::arr(vec![]) },
-            s::instance_eval | s::instance_exec => match (a.get(0), b) { (Some(Str(t)), None) => { let t = t.s.borrow().to_string(); self.run_eval(&t, r, match r { Class(c) => c, _ => self.class_of(r) }, &[], None, !matches!(r, Class(_)))? } (_, Some(b)) => self.call_self(b, r, None, if a.is_empty() { std::slice::from_ref(r) } else { a })?, _ => return self.err("ArgumentError", "no block given") },
+            s::instance_eval | s::instance_exec => match (a.get(0), b) { (Some(Str(t)), None) => { let t = t.s.borrow().string(); self.run_eval(&t, r, match r { Class(c) => c, _ => self.class_of(r) }, &[], None, !matches!(r, Class(_)))? } (_, Some(b)) => self.call_self(b, r, None, if a.is_empty() { std::slice::from_ref(r) } else { a })?, _ => return self.err("ArgumentError", "no block given") },
             s::to_enum | s::each_entry => mk_enum(r.clone(), if a.is_empty() { Sym2(s::each) } else { intern(&self.strg(a.get(0))?) }, vec![]),
             s::instance_variable_defined_q => Bool(!matches!(self.iv_get(r, intern(self.strg(a.get(0))?.trim_start_matches('@'))), Nil)),
             _ => return Ok(None),
@@ -363,7 +364,7 @@ impl Interp {
         for c in ms {
             let (x, y) = c[0].unwrap(); o.push_str(&t[p..x]); p = y;
             let m = Rc::new(MatchObj { re: re.clone(), s: t.into(), c }); *self.last.borrow_mut() = Match(m.clone());
-            match (a.get(1), b) { (Some(Str(q)), _) => { let q = q.s.borrow().to_string(); self.expand(&q, &m, &mut o); } (Some(Hash(h)), _) => { let v = h.m.borrow().get(&m.g(0)).cloned().unwrap_or(Nil); self.to_s_into(&v, &mut o)?; } (_, Some(b)) => { let v = self.call1(b, m.g(0))?; self.to_s_into(&v, &mut o)?; } _ => return self.err("ArgumentError", "wrong number of arguments") }
+            match (a.get(1), b) { (Some(Str(q)), _) => { let q = q.s.borrow().string(); self.expand(&q, &m, &mut o); } (Some(Hash(h)), _) => { let v = h.m.borrow().get(&m.g(0)).cloned().unwrap_or(Nil); self.to_s_into(&v, &mut o)?; } (_, Some(b)) => { let v = self.call1(b, m.g(0))?; self.to_s_into(&v, &mut o)?; } _ => return self.err("ArgumentError", "wrong number of arguments") }
         }
         o.push_str(&t[p..]);
         Ok(o)
@@ -386,7 +387,7 @@ impl Interp {
         if t.frozen.get() && (matches!(nm, s::op_shl | s::concat | s::op_idxset | s::insert | s::prepend | s::replace | s::clear) || n.str().ends_with('!') && nm != s::op_not) { return self.err("RuntimeError", format!("can't modify frozen String: {}", self.inspect(r)?)); }
         // bang variants replace the content and return nil if nothing changed
         if matches!(nm, s::gsub_x | s::sub_x | s::upcase_x | s::downcase_x | s::reverse_x | s::strip_x | s::chomp_x | s::tr_x | s::delete_x | s::squeeze_x | s::succ_x | s::next_x | s::capitalize_x) {
-            let base = n.str(); let v = self.string(r, t, intern(&base[..base.len() - 1]), a, b)?.unwrap(); let Str(x) = &v else { ok!(v) }; let x = x.s.borrow().to_string();
+            let base = n.str(); let v = self.string(r, t, intern(&base[..base.len() - 1]), a, b)?.unwrap(); let Str(x) = &v else { ok!(v) }; let x = x.s.borrow().string();
             if *x == **t.s.borrow() { ok!(Nil) } *t.s.borrow_mut() = (x).into(); t.touch(); ok!(r.clone());
         }
         ok!(match nm {
@@ -411,7 +412,7 @@ impl Interp {
             s::split => strs(self.split(&t.s.borrow(), a)?), s::lines => strs(self.split(&t.s.borrow(), &[Value::str("\n")])?), s::blocks => strs(self.split(&t.s.borrow(), &[Value::str("\n\n")])?),
             s::chars => { let c = t.s.borrow(); Value::arr(c.chars().map(|c| { let mut b = [0; 4]; Value::str(c.encode_utf8(&mut b)) }).collect()) }
             s::bytes => Value::arr(t.s.borrow().bytes().map(|b| Int(b as i64)).collect()), s::each_char => { let Some(b) = b else { return self.enumtr(r, n, a) }; let c: Vec<char> = t.s.borrow().chars().collect(); for c in c { self.call1(b, Value::string(c.to_string()))?; } r.clone() }
-            s::each_line => { let Some(b) = b else { return self.enumtr(r, n, a) }; for l in self.split(&t.s.borrow().to_string(), &[Value::str("\n")])? { self.call1(b, Value::string(l))?; } r.clone() }
+            s::each_line => { let Some(b) = b else { return self.enumtr(r, n, a) }; for l in self.split(&t.s.borrow().string(), &[Value::str("\n")])? { self.call1(b, Value::string(l))?; } r.clone() }
             s::ints => { let x = t.s.borrow(); let c = x.as_bytes(); let (mut v, mut i) = (vec![], 0); while i < c.len() { if c[i].is_ascii_digit() || c[i] == b'-' && i + 1 < c.len() && c[i + 1].is_ascii_digit() { let st = i; i += 1; while i < c.len() && c[i].is_ascii_digit() { i += 1; } match x[st..i].parse() { Ok(n) => v.push(Int(n)), Err(_) => v.push(to_int(&x[st..i], 10)) } } else { i += 1; } } Value::arr(v) }
             s::words | s::tokens => { let x = t.s.borrow(); let w = nm == s::words; let mut v = vec![]; for p in x.split(|c: char| !(c.is_alphanumeric() || c == '_')) { if !p.is_empty() && (!w || p.chars().all(|c| c.is_ascii_alphabetic())) { v.push(Value::str(p)); } } Value::arr(v) }
             s::halve => { let c = self.slen(t); Value::arr(vec![Value::string(self.sub_str(t, 0, c / 2).unwrap()), Value::string(self.sub_str(t, c / 2, c).unwrap())]) }
@@ -426,8 +427,8 @@ impl Interp {
             s::index | s::rindex => { let x = t.s.borrow(); if let (Some(Int(c)), s::index) = (a.get(1), nm) { if *c > 0 && *c > self.slen(t) { ok!(Nil) } } let off = if a.len() > 1 { let c = self.int(a.get(1))?; let c = if c < 0 { c + self.slen(t) } else { c }; if t.is_ascii() { (c.max(0) as usize).min(x.len()) } else { x.char_indices().nth(c.max(0) as usize).map_or(x.len(), |p| p.0) } } else if nm == s::index { 0 } else { x.len() };
                 let p = match &a[0] { Regex(r) => if nm == s::index { r.at(&x, off).map(|c| c[0].unwrap().0) } else { r.all(&x).last().map(|c| c[0].unwrap().0) }, p => { let p = self.strg(Some(p))?; if nm == s::index { crate::find::find(&x[off..], &p).map(|i| i + off) } else { { let mut e = (off + p.len()).min(x.len()); while !x.is_char_boundary(e) { e -= 1; } crate::find::rfind(&x[..e], &p) } } } };
                 p.map_or(Nil, |p| Int(if t.is_ascii() { p } else { x[..p].chars().count() } as i64)) }
-            s::scan => { let x = t.s.borrow().to_string(); let re = match &a[0] { Regex(r) => r.clone(), p => match self.regex(&crate::regex::escape(&self.strg(Some(p))?), "")? { Regex(r) => r, _ => unreachable!() } }; let mut v = vec![]; for c in re.all(&x) { let m = MatchObj { re: re.clone(), s: String::new(), c }; let g = |i: usize| m.c[i].map_or(Nil, |(p, q)| Value::str(&x[p..q])); let e = if m.c.len() > 1 { Value::arr((1..m.c.len()).map(g).collect()) } else { g(0) }; if let Some(b) = b { *self.last.borrow_mut() = Match(Rc::new(MatchObj { re: re.clone(), s: x.clone(), c: m.c.clone() })); self.call1(b, e)?; } else { v.push(e); } } if b.is_some() { r.clone() } else { Value::arr(v) } }
-            s::gsub => return st(self.gsub(&t.s.borrow().to_string(), a, b, true)?), s::sub => { if let ([Str(p), Str(q)], None) = (a, b) { let q = q.s.borrow(); if !q.contains('\\') { return st(crate::find::replace_first(&t.s.borrow(), &p.s.borrow(), &q)); } } return st(self.gsub(&t.s.borrow().to_string(), a, b, false)?) },
+            s::scan => { let x = t.s.borrow().string(); let re = match &a[0] { Regex(r) => r.clone(), p => match self.regex(&crate::regex::escape(&self.strg(Some(p))?), "")? { Regex(r) => r, _ => unreachable!() } }; let mut v = vec![]; for c in re.all(&x) { let m = MatchObj { re: re.clone(), s: String::new(), c }; let g = |i: usize| m.c[i].map_or(Nil, |(p, q)| Value::str(&x[p..q])); let e = if m.c.len() > 1 { Value::arr((1..m.c.len()).map(g).collect()) } else { g(0) }; if let Some(b) = b { *self.last.borrow_mut() = Match(Rc::new(MatchObj { re: re.clone(), s: x.clone(), c: m.c.clone() })); self.call1(b, e)?; } else { v.push(e); } } if b.is_some() { r.clone() } else { Value::arr(v) } }
+            s::gsub => return st(self.gsub(&t.s.borrow().string(), a, b, true)?), s::sub => { if let ([Str(p), Str(q)], None) = (a, b) { let q = q.s.borrow(); if !q.contains('\\') { return st(crate::find::replace_first(&t.s.borrow(), &p.s.borrow(), &q)); } } return st(self.gsub(&t.s.borrow().string(), a, b, false)?) },
             s::tr | s::tr_s => { let ((neg, f), (_, to)) = (tr_set(&self.strg(a.get(0))?), tr_set(&self.strg(a.get(1))?)); Value::string(t.s.borrow().chars().filter_map(|c| match f.iter().position(|x| *x == c) { Some(i) if !neg => if to.is_empty() { None } else { Some(*to.get(i).unwrap_or(to.last().unwrap())) }, None if neg => to.last().copied(), _ => Some(c) }).collect::<String>()) }
             s::delete => { let (neg, f) = tr_set(&self.strg(a.get(0))?); Value::string(t.s.borrow().chars().filter(|c| f.contains(c) == neg).collect::<String>()) }
             s::count => { let p = self.strg(a.get(0))?; let x = t.s.borrow(); if p.chars().count() > 1 { Int((0..x.len()).filter(|i| x.is_char_boundary(*i) && x[*i..].starts_with(&p)).count() as i64) } else { Int(x.matches(&p).count() as i64) } }
@@ -436,7 +437,7 @@ impl Interp {
             s::capitalize => { let x = t.s.borrow(); let mut c = x.chars(); Value::string(c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + &c.as_str().to_lowercase())) }
             s::strip => Value::str(t.s.borrow().trim()), s::lstrip => Value::str(t.s.borrow().trim_start()), s::rstrip => Value::str(t.s.borrow().trim_end()), s::squish => Value::string(t.s.borrow().split_whitespace().collect::<Vec<_>>().join(" ")),
             s::chomp => { let x = t.s.borrow(); if a.is_empty() { Value::str(x.strip_suffix("\r\n").or(x.strip_suffix('\n')).unwrap_or(&x)) } else { let p = self.strg(a.get(0))?; Value::str(x.strip_suffix(&*p).unwrap_or(&x)) } }
-            s::chop => { let mut x = t.s.borrow().to_string(); x.pop(); Value::string(x) } s::delete_prefix => { let p = self.strg(a.get(0))?; let x = t.s.borrow(); Value::str(x.strip_prefix(&*p).unwrap_or(&x)) } s::delete_suffix => { let p = self.strg(a.get(0))?; let x = t.s.borrow(); Value::str(x.strip_suffix(&*p).unwrap_or(&x)) }
+            s::chop => { let mut x = t.s.borrow().string(); x.pop(); Value::string(x) } s::delete_prefix => { let p = self.strg(a.get(0))?; let x = t.s.borrow(); Value::str(x.strip_prefix(&*p).unwrap_or(&x)) } s::delete_suffix => { let p = self.strg(a.get(0))?; let x = t.s.borrow(); Value::str(x.strip_suffix(&*p).unwrap_or(&x)) }
             s::ord => Int(t.s.borrow().chars().next().map_or(0, |c| c as i64)), s::succ | s::next => Value::string(succ(&t.s.borrow())),
             s::rjust | s::ljust | s::center => { let w = self.int(a.get(0))?; let p: Vec<char> = if a.len() > 1 { self.strg(a.get(1))?.chars().collect() } else { vec![' '] }; let f = (w - self.slen(t)).max(0) as usize; let pad = |n: usize| p.iter().cycle().take(n).collect::<String>(); let x = t.s.borrow(); Value::string(match nm { s::rjust => pad(f) + &x, s::ljust => x.to_string() + &pad(f), _ => pad(f / 2) + &x + &pad(f - f / 2) }) }
             s::insert => { let i = self.int(a.get(0))?; let mut c: Vec<char> = t.s.borrow().chars().collect(); let i = if i < 0 { i + c.len() as i64 + 1 } else { i }; for (j, x) in self.strg(a.get(1))?.chars().enumerate() { c.insert(i as usize + j, x); } *t.s.borrow_mut() = c.into_iter().collect::<String>().into(); t.touch(); r.clone() }

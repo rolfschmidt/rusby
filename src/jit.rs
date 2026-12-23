@@ -115,6 +115,7 @@ extern "C" fn h_eval(it: &Interp, n: &Node, env: &Rc<Env>, fr: &Rc<Frame>) -> Tw
 extern "C" fn h_exec(it: &Interp, n: &Node, env: &Rc<Env>, fr: &Rc<Frame>) -> Two { two(it.exec(n, env, fr).map(|_| Nil)) }
 /// Both sides of an operator, takes over the values.
 extern "C" fn h_bin(it: &Interp, n: &Node, l: *mut Value, t: u64, p: u64) -> Two {
+    if let N::Bin(op @ (Op::Eq | Op::Ne), ..) = &n.k { let (a, b) = unsafe { (&*l, &*std::mem::ManuallyDrop::new(val(t, p))) }; if !matches!(a, Obj(_) | Z3(_)) && !matches!(b, Obj(_) | Z3(_)) && !it.redef.get() { let e = a == b; unsafe { l.read().discard(); val(t, p).discard(); } return two(Ok(Bool(e == (*op == Op::Eq)))); } }
     // two objects of a class without an own `==`
     if let (N::Bin(op @ (Op::Eq | Op::Ne), _, s), Obj(a), Obj(b)) = (&n.k, unsafe { &*l }, unsafe { &*std::mem::ManuallyDrop::new(val(t, p)) }) { if s.key.get() == (a.class.id, it.ver.get()) && s.core.get() && !it.redef.get() {
         let e = Rc::ptr_eq(a, b) || a.class.id == b.class.id && a.class.is_struct() && unsafe { &*l } == &Obj(b.clone()); unsafe { l.read().discard(); val(t, p).discard(); } return two(Ok(Bool(e == (*op == Op::Eq))));
@@ -123,6 +124,8 @@ extern "C" fn h_bin(it: &Interp, n: &Node, l: *mut Value, t: u64, p: u64) -> Two
     if let (Int(x), Int(y)) = (&l, &r) { if let Some(v) = Interp::int_op(op, *x, *y) { return two(Ok(v)); } }
     it.mark(n); two(it.bin(op, l, r, site))
 }
+/// `list.include?(x)` and `exclude?`. `nil` for what the general way has to do.
+extern "C" fn h_has(l: &Value, x: &Value, want: u64) -> Two { let Arr(l) = l else { return Two(0, 0) }; if let Obj(_) = x { return Two(0, 0); } two(Ok(Bool(Value::position(&l.borrow(), x).is_some() == (want != 0)))) }
 /// `x == 'text'`
 extern "C" fn h_eq_str(it: &Interp, n: &Node, l: &Value) -> Two {
     let N::Bin(op, b, site) = &n.k else { unreachable!() }; let N::Str(_, v) = &b.1.k else { unreachable!() };
@@ -236,7 +239,7 @@ fn op_of(n: Id) -> Option<Op> { Some(match n.0 { s::op_add => Op::Add, s::op_sub
 
 /// Where things are inside of a list or an object, seen from the pointer in a value. The order of the fields is up to the
 /// compiler, so it is looked up once.
-#[derive(Clone, Copy)] struct Lay { ptr: i32, len: i32, head: i32, iv_ptr: i32, iv_len: i32, class: i32, id: i32, plain: i32, val: i32, size: i32, arr: i32, obj: i32, vec: i32, hash: i32, set: i32, sums: i32, x: i32, y: i32 }
+#[derive(Clone, Copy)] struct Lay { ptr: i32, len: i32, head: i32, iv_ptr: i32, iv_len: i32, class: i32, id: i32, plain: i32, val: i32, size: i32, arr: i32, obj: i32, vec: i32, hash: i32, set: i32, sums: i32, str: i32, text: i32, z3: i32, x: i32, y: i32 }
 fn lay(it: &Interp) -> Lay {
     thread_local! { static L: std::cell::OnceCell<Lay> = const { std::cell::OnceCell::new() }; }
     L.with(|l| *l.get_or_init(|| {
@@ -247,9 +250,9 @@ fn lay(it: &Interp) -> Lay {
         let a = Value::arr(vec![Nil]); let Arr(r) = &a else { unreachable!() }; let list = r.as_ptr() as usize - start(&a);
         let c = Value::vec2(Num::I(1), Num::I(2)); let Vec2(q) = &c else { unreachable!() }; let base = start(&c);
         let cell: RefCell<Vec<(Id, Value)>> = RefCell::new(vec![]); let inner = cell.as_ptr() as usize - &cell as *const _ as usize; let iv = 16 + ObjT::IV + inner;
-        let obj = kind(&it.main);
+        let obj = kind(&it.main); let t = Value::str("a");
         Lay { ptr: (list + List::VEC + p) as i32, len: (list + List::VEC + n) as i32, head: (list + List::HEAD) as i32, sums: (list + List::SUMS) as i32, iv_ptr: (iv + p) as i32, iv_len: (iv + n) as i32, class: (16 + ObjT::CLASS) as i32, id: (16 + ClassT::ID) as i32, plain: (16 + ClassT::PLAIN) as i32,
-            val: std::mem::offset_of!((Id, Value), 1) as i32, size: std::mem::size_of::<(Id, Value)>() as i32, arr: kind(&a), obj, vec: kind(&c), hash: kind(&Value::hash(OMap::default())), set: kind(&Value::set(OMap::default())), x: (&q.x as *const _ as usize - base) as i32, y: (&q.y as *const _ as usize - base) as i32 }
+            val: std::mem::offset_of!((Id, Value), 1) as i32, size: std::mem::size_of::<(Id, Value)>() as i32, arr: kind(&a), obj, vec: kind(&c), str: kind(&t), text: (match &t { Str(s) => s.s.as_ptr() as usize, _ => unreachable!() } - start(&t)) as i32, z3: Value::Z3_KIND, hash: kind(&Value::hash(OMap::default())), set: kind(&Value::set(OMap::default())), x: (&q.x as *const _ as usize - base) as i32, y: (&q.y as *const _ as usize - base) as i32 }
     }))
 }
 
@@ -346,8 +349,11 @@ impl Jit {
             N::Not(_) => self.truth(n), N::Bin(Op::Lt | Op::Gt | Op::Le | Op::Ge | Op::Eq | Op::Ne, b, _) if !matches!(b.1.k, N::Str(..)) => self.bin(n, None),
             N::Bin(op, b, _) if !matches!(op, Op::Shl | Op::Shr) && !matches!(b.1.k, N::Str(..)) => self.bin(n, None),
             N::Bin(Op::Eq | Op::Ne, b, _) => {
-                self.native += 1; let l = self.arg(&b.0, true); self.addr(RDX, &l); self.a.mov(RDI, RBX); self.node(RSI, n);
-                self.a.call(f!(h_eq_str, (&Interp, &Node, &Value))); self.release(&[l]); self.check();
+                self.native += 1; let l = self.arg(&b.0, true); let (yes, no, slow, end) = (self.a.label(), self.a.label(), self.a.label(), self.a.label());
+                if self.eq_str(n, &l, yes, no, slow) {
+                    let eq = matches!(n.k, N::Bin(Op::Eq, ..)); self.a.bind(yes); self.a.imm(RDX, eq as i64); self.a.imm(RAX, BOOL as i64); self.a.jmp(end); self.a.bind(no); self.a.imm(RDX, !eq as i64); self.a.imm(RAX, BOOL as i64); self.a.jmp(end); self.a.bind(slow);
+                }
+                self.addr(RDX, &l); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_eq_str, (&Interp, &Node, &Value))); self.a.bind(end); self.release(&[l]); self.check();
             }
             N::SelfV => { self.a.load(RSI, R13, 0); self.a.load(RAX, RSI, 16 + Frame::SELF); self.a.load(RDX, RSI, 16 + Frame::SELF + 8); self.count(); }
             N::Str(_, v) => { self.a.imm(RDI, v as P as i64); self.a.call(f!(h_str, (&Value))); }
@@ -396,7 +402,12 @@ impl Jit {
                 self.native += 1; let x = c.args.first(); let l = self.arg(c.recv.as_ref().unwrap(), x.map_or(true, pure_)); let mut used = vec![];
                 match x { Some(x) => { let x = self.arg(x, true); self.addr(R9, &x); used.push(x); } None => self.a.imm(R9, 0) }
                 self.addr(R8, &l); used.push(l);
-                let (long, end) = (self.a.label(), self.a.label()); if x.is_none() { self.inline(c, R8, long); self.a.jmp(end); } self.a.bind(long);
+                let (long, end) = (self.a.label(), self.a.label()); if x.is_none() { self.inline(c, R8, long); self.a.jmp(end); }
+                else if matches!(c.name.0, s::include_q | s::exclude_q) && c.site.core.get() && c.site.key.get() == (crate::interp::k::ARR as u32, unsafe { &*self.it }.ver.get()) {
+                    self.a.cmp_mem32(RBX, Interp::VER as i32, c.site.key.get().1); self.a.jcc(JNE, long); self.a.cmp_mem(R8, 0, self.y.arr); self.a.jcc(JNE, long); self.a.mov(RDI, R8); self.a.mov(RSI, R9); self.a.imm(RDX, (c.name.0 == s::include_q) as i64);
+                    self.a.call(f!(h_has, (&Value, &Value, u64))); self.a.cmp_imm(RAX, BOOL); self.a.jcc(JE, end); self.addr(R9, &used[0]); self.addr(R8, &used[1]);
+                }
+                self.a.bind(long);
                 self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R12); self.a.mov(RCX, R13);
                 self.a.call(f!(h_hot, (&Interp, &Node, &Rc<Env>, &Rc<Frame>, &Value, Option<&Value>))); self.a.bind(end); self.release(&used); self.check();
             }
@@ -823,6 +834,16 @@ impl Jit {
         if (k == crate::interp::k::HASH || k == crate::interp::k::MAP) && b.params.plain == Some(2) || k == crate::interp::k::SET && b.params.plain == Some(1) { return matches!(c.name.0, s::each | s::map | s::collect | s::any_q | s::all_q | s::none_q | s::count | s::sum); }
         match c.name.0 { s::times => k == crate::interp::k::INT && few, s::each_with_index => list && b.params.plain == Some(2), s::each | s::map | s::collect | s::any_q | s::all_q | s::none_q | s::count | s::sum | s::select | s::filter | s::reject | s::filter_map | s::find | s::detect | s::find_index => list && few, _ => false }
     }
+    /// Compares a value with a short text, its words are part of the code. Only objects need a call. False for long texts.
+    fn eq_str(&mut self, n: &Node, l: &Arg, yes: L, no: L, slow: L) -> bool {
+        let N::Bin(_, b, _) = &n.k else { unreachable!() }; let N::Str(t, _) = &b.1.k else { unreachable!() }; let Some(w) = crate::text::Text::new(t).short() else { return false }; let y = self.y;
+        self.a.cmp_mem8(RBX, Interp::REDEF as i32, 0); self.a.jcc(JNE, slow); let other = self.a.label();
+        let (r, o) = match l { Arg::Slot(k) => (RSP, slot(*k)), Arg::Var(d, i) => self.var(*d, *i), Arg::Fix(p) => { self.a.imm(RSI, *p as i64); (RSI, 0) } };
+        self.a.cmp_mem(r, o, y.str); self.a.jcc(JNE, other); self.a.load(RDI, r, o + 8);
+        // the last word holds the length, so equal ones of up to 8 bytes need no look at the second word
+        for k in [0, 2, 1] { if k == 1 && t.len() <= 8 { continue; } self.a.imm(RAX, w[k] as i64); self.a.rm(0x3b, RAX, RDI, y.text + k as i32 * 8); self.a.jcc(JNE, no); }
+        self.a.jmp(yes); self.a.bind(other); self.a.cmp_mem(r, o, y.obj); self.a.jcc(JE, slow); self.a.cmp_mem(r, o, y.z3); self.a.jcc(JE, slow); self.a.jmp(no); true
+    }
     /// Entry `i` of the value in slot `k`, as `a, b = x` takes it apart.
     fn nth(&mut self, k: usize, i: usize) {
         let y = self.y; let (long, end) = (self.a.label(), self.a.label()); self.a.cmp_mem(RSP, slot(k), y.arr); self.a.jcc(JNE, long);
@@ -948,6 +969,11 @@ impl Jit {
                 let (long, end) = (self.a.label(), self.a.label()); self.sides(n, None, long);
                 self.a.rr(&[0x39], RCX, RDX); let c = cc(*op); self.a.jcc(if want { c } else { c ^ 1 }, to); self.a.jmp(end);
                 self.a.bind(long); let done = self.a.label(); self.same_object(n, done); self.long(n); self.a.bind(done); self.jump(want, to); self.a.bind(end);
+            }
+            // a variable and a short text: straight to the answer
+            N::Bin(op @ (Op::Eq | Op::Ne), b, _) if matches!((&b.0.k, &b.1.k), (N::LVar(..), N::Str(t, _)) if t.len() <= crate::text::FIT) => {
+                self.native += 1; let l = self.arg(&b.0, true); let (slow, end) = (self.a.label(), self.a.label()); let hit = want == (*op == Op::Eq); let (yes, no) = if hit { (to, end) } else { (end, to) };
+                self.eq_str(n, &l, yes, no, slow); self.a.bind(slow); self.addr(RDX, &l); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_eq_str, (&Interp, &Node, &Value))); self.check(); self.jump(want, to); self.a.bind(end);
             }
             N::LVar(d, i) => { let (r, o) = self.var(*d, *i); self.a.load(RAX, r, o); self.a.load(RDX, r, o + 8); self.jump_plain(want, to); }
             _ => { self.expr(n); self.jump(want, to); }

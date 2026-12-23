@@ -1,0 +1,44 @@
+# compared with Ruby: comparing with a text, include?, sorting texts, pos?
+class Same; def ==(o) = true; end
+class Plain; end
+vals = ['a', 'b', 'ab', 'abcdefgh', 'abcdefghi', 'abcdefghijklmnopqrstuvw', 'abcdefghijklmnopqrstuvwx', '', nil, 1, 2.5, :a, true, ['a'], Same.new, Plain.new, 'é']
+r = nil
+def tests(x)
+  o = []
+  o << 1 if x == 'a'
+  o << 2 if x != 'a'
+  o << 3 unless x == 'abcdefgh'
+  o << 4 if x == 'abcdefghi' || x == 'ab'
+  o << 5 if !(x != 'abcdefghijklmnopqrstuvw') && x == 'abcdefghijklmnopqrstuvw'
+  o << 6 if x == 'abcdefghijklmnopqrstuvwx'
+  o << (x == '') << (x != 'é') << (x == 'b' ? 7 : 8)
+  o << 9 while x == 'a' && o.size < 9
+  o
+end
+500.times { r = vals.map { |x| tests(x) } }
+p r
+grid = %w[#.# .O. #..].map(&:chars)
+500.times { |i| r = [grid[i % 3][i % 3] == '#', grid[i % 5]&.first == '.', grid[1][1] != 'O', grid.map { |l| l.count { |c| c == '#' } }, grid.flatten.select { |c| c != '#' }.size] }
+p r
+lists = [[1, 2, 3], (1..30).to_a, %w[a b c], [nil, 2.0, :x], [Plain.new], [], [[1, 2]], (1..20).map(&:to_s)]
+500.times { |i| r = lists.map { |l| [l.include?(2), l.include?('b'), l.exclude?(nil), l.include?([1, 2]), l.include?(29), l.include?('19'), l.exclude?(i % 40)] } }
+p r
+sets = [Set.new([1, 'a']), { 1 => 2 }, 1..5, 'text']
+500.times { r = [sets[0].include?('a'), sets[1].include?(1), sets[2].include?(3), sets[3].include?('ex'), sets[0].exclude?(5)] }
+p r
+words = %w[b abc ab a abcdefgh abcdefgi abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvw abcdefghijklmnopqrstuvx] + ['', 'é', 'z', 'Z', '10', '9', 'aa']
+p words.sort, words.sort { |a, b| b <=> a }.first(4), words.min, words.max, words.sort_by { |w| [w.size, w] }, ([1] + words).size, words.each_cons(2).map { |a, b| a <=> b }
+begin; (words + [1]).sort; rescue ArgumentError => e; p e.class; end
+500.times { |i| r = [['1', '-20', '3x'], [], %w[7]].map(&:ints) + ['123'.chars.ints] + [i.to_s.chars.ints.sum] }
+p r
+500.times { |i| r = [[i, 0], [-1, 0], [0, -1], [2, 2], [3, 0], [0, 3]].map { |x, y| grid.pos?(x: x, y: y) } }
+p r, grid.pos?(x: 1), grid.pos?(y: 5), grid.pos?(y: 1, x: 9)
+class String; def to_i = 99; end
+500.times { r = ['1', '2'].ints }
+p r
+class Array; def pos?(x:, y:) = :mine; end
+500.times { r = grid.pos?(x: 1, y: 1) }
+p r
+class String; def ==(o) = false; end
+500.times { r = [vals[0] == 'a', (vals[0] == 'a' ? 1 : 2), tests('b').first(2)] }
+p r

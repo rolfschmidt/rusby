@@ -99,7 +99,7 @@ Everything works without the points below, but only with them a new feature is a
 - **Something that is looked up by name** (method, attribute, class): use a `Site` and compare class and version. Never look it up again for every call.
 - **Lists**: copy with `List::to_vec` or `copy`, never entry by entry. `all_plain`, `quick_sum` and `Value::position` work on several entries at once.
   Known length: `Vec::with_capacity`.
-- **Texts**: compare with `same_text`, search with `src/find.rs`. Call `touch` after every change. Use `Value::ascii` if the text is known to be plain ASCII.
+- **Texts**: compare with `Text::same` and `cmp`, add up with `text::add`, copy with `string` instead of `to_string`, search with `src/find.rs`. Call `touch` after every change. Use `Value::ascii` if the text is known to be plain ASCII.
 - **Values**: pass `&Value` and hand over with `std::mem::take`, a clone costs a reference count twice. `discard` instead of dropping. Return `Raw` from inner
   functions that are not inlined.
 - **No name as text in hot code**: `Id::str` looks into a table. Compare with `s::name`.
@@ -161,7 +161,8 @@ Measured before methods became a part of the machine code.
 | Lists copied, searched, added up and dropped as a whole | sums 2 to 5 times as fast. The compiler does not find that way, so it is written with AVX2 (`wide` in `src/value.rs`) |
 | Pieces of texts and `to_s(2)` without the general way | 2017/15 1.4 times as fast |
 | Build with a profile (`setup.sh`) | nearly everything 1.2 to 1.5 times as fast |
-| Sums of slices from sums from the start | 2018/11 part 2 from 33 s to below 10 s |
+| Sums of slices from sums from the start | 2018/11 part 2 from 33 s to 13 s |
+| `x == 'text'` in machine code, `include?`, `ints` and `pos?` without a detour, texts sorted by whole words | 2023/14 1.8 times, 2022/16 1.4 times, 2018/14 1.3 times as fast |
 | Reference counters and `==` of objects in machine code | 1.3 times as fast in a loop that compares objects |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
 | `BigInt::parse` with 18 digits at once | 2019/11 from 30 s to 3 s |
@@ -175,8 +176,8 @@ Measured before methods became a part of the machine code.
 - Methods with a block as a part of the caller, and calls with a block without a new `ProcT`.
 - Remember the kind of a variable while translating, so integers are not checked again at every step.
 - Fewer reference counts: a value that only moves from one variable to another does not need any.
-- `x == 'text'` and `hash[key]` as machine code, over all days these are the most frequent calls that leave it (360 and 470 million).
-- `include?`, `blank?`, `to_s` and other methods of `src/hot.rs` with a known receiver: straight to the function without looking at the site.
+- `hash[key]` as machine code, over all days this is the most frequent call that leaves it (470 million).
+- `blank?`, `to_s` and other methods of `src/hot.rs` with a known receiver: straight to the function without looking at the site.
 
 ### How to measure
 
@@ -186,6 +187,16 @@ Measured before methods became a part of the machine code.
 - For a single change compare two binaries directly, both built in the same way. A whole run is only good enough for the overall factor.
 - An answer that only comes from a profile is a guess. Measure before and after every change.
 
+## Known differences from Ruby
+
+Found while comparing, none of them matters for a solution so far:
+
+- A method at the top level such as `def div(a, b)` hides the core method `Integer#div`.
+- `1 == object` and `list.include?(1)` never ask an own `==` of the object, only the left side is asked.
+- `"\0".inspect` shows `"\0"` instead of `"\u0000"`.
+- Entries of a `Heap` that are equal come out in another order than from `rb_heap`.
+- `rusby doc NAME | head` ends with a panic (broken pipe).
+
 ## Checks
 
 ```bash
@@ -193,7 +204,7 @@ Measured before methods became a part of the machine code.
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

@@ -235,6 +235,9 @@ big = 1
 monkeys = 6.times.map { |k| (1..8).map { |v| 3**(v * 9 + k) } }
 25.times { |t| monkeys = monkeys.map.with_index { |l, k| l.map { |v| k.even? ? v * v % 9_699_690**3 : (v + 7) * 13 }.rotate(t % 3) } }
 total += monkeys.flatten.sum % 10_007
+links = 60.times.map { |y| 60.times.map { |x| x != y && (x / 30 == y / 30 ? (x + y) % 4 == 0 : x + y == 59 && x % 20 == 0) ? 1 : 0 } }
+links.each_with_index { |l, y| l.each_index { |x| links[x][y] = links[y][x] } }
+total += links.minimum_cut[0]
 names = 60.times.map { |k| %w[ab c dd e fg][k % 5] + (k * 37 % 60).to_s }
 60.times { |k| total += names.rotate(k).first(12).sort.first.size + names.first(k).sort.uniq.size; names = names.sort_by { |v| [v.size, v] } if k == 30 }
 sieve = Array.new(3000, 0)

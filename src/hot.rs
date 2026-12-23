@@ -11,7 +11,7 @@ use std::rc::Rc;
 pub fn is_hot(n: Id, args: usize) -> bool {
     match args {
         0 => matches!(n.0, s::size | s::length | s::count | s::empty_q | s::present_q | s::blank_q | s::nil_q | s::first | s::last | s::second | s::x | s::y | s::even_q | s::odd_q | s::zero_q | s::positive_q | s::negative_q | s::abs | s::to_i | s::to_s | s::succ | s::pred
-            | s::floor | s::op_neg | s::pop | s::shift | s::sum | s::max | s::min | s::chars | s::keys | s::values | s::dup | s::clone | s::begin | s::end | s::left | s::right | s::up | s::down | s::ord),
+            | s::floor | s::op_neg | s::pop | s::shift | s::sum | s::max | s::min | s::chars | s::keys | s::values | s::ints | s::dup | s::clone | s::begin | s::end | s::left | s::right | s::up | s::down | s::ord),
         1 => matches!(n.0, s::include_q | s::exclude_q | s::key_q | s::has_key_q | s::manhattan | s::push | s::add | s::delete | s::starts_with_q | s::start_with_q | s::ends_with_q | s::end_with_q | s::is_a_q | s::gcd | s::index | s::to_s),
         _ => false,
     }
@@ -31,7 +31,9 @@ fn hot0(i: &Interp, r: &Value, n: u32) -> Option<Value> {
             Int(x) => match n { s::even_q => Bool(x & 1 == 0), s::odd_q => Bool(x & 1 != 0), s::zero_q => Bool(*x == 0), s::positive_q => Bool(*x > 0), s::negative_q => Bool(*x < 0), s::abs => Int(x.checked_abs()?), s::op_neg => Int(x.checked_neg()?), s::to_i | s::floor | s::ord | s::dup | s::clone => Int(*x), s::succ => Int(x.checked_add(1)?), s::pred => Int(x.checked_sub(1)?), s::to_s => crate::builtins::int_text(*x), _ => return None },
             Arr(l) => match n {
                 s::first => l.borrow().first().cloned().unwrap_or(Nil), s::last => l.borrow().last().cloned().unwrap_or(Nil), s::second => l.borrow().get(1).cloned().unwrap_or(Nil), s::pop => l.borrow_mut().pop().unwrap_or(Nil), s::shift => l.borrow_mut().shift().unwrap_or(Nil),
-                s::sum => Int(crate::interp::int_sum(&l.borrow())?), s::max | s::min => best(&l.borrow(), n == s::max)?, s::dup | s::clone => Value::arr(l.borrow().to_vec()), s::keys => Value::arr((0..l.borrow().len() as i64).map(Int).collect()), _ => return None,
+                s::sum => Int(crate::interp::int_sum(&l.borrow())?),
+                // texts are read right here, as long as nobody has changed how
+                s::ints => { let l = l.borrow(); if let Some(x @ Str(_)) = l.first() { if i.find(x, Id(s::to_i)).is_some() { return None; } } let mut o = Vec::with_capacity(l.len()); for x in l.iter() { let Str(t) = x else { return None }; o.push(Int(crate::builtins::to_i(&t.s.borrow(), 10)?)); } Value::arr(o) } s::max | s::min => best(&l.borrow(), n == s::max)?, s::dup | s::clone => Value::arr(l.borrow().to_vec()), s::keys => Value::arr((0..l.borrow().len() as i64).map(Int).collect()), _ => return None,
             },
             Hash(h) => match n { s::keys => Value::arr(h.m.borrow().iter().map(|x| x.0.clone()).collect()), s::values => Value::arr(h.m.borrow().iter().map(|x| x.1.clone()).collect()), s::dup | s::clone => i.dup(r), _ => return None },
             Set(_) if matches!(n, s::dup | s::clone) => i.dup(r),

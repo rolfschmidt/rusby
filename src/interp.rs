@@ -572,6 +572,10 @@ impl Interp {
     }
     /// A call with keywords whose values are ready, for machine code. The values are gone afterwards.
     pub fn kw_vals(&self, c: &Call, line: u32, env: E, fr: F, recv: &Value, a: &mut [Value]) -> Res {
+        // `map.pos?(x: x, y: y)` of the prelude, most puzzles with a map ask that all the time
+        if let (Arr(l), [Int(x), Int(y)], [Node { k: N::Kwargs(kw), .. }], s::pos_q, false) = (recv, &*a, &c.args[..], c.name.0, self.redef.get()) { if matches!((&kw[0].0.k, &kw[1].0.k), (N::Lit(Sym(Id(s::x))), N::Lit(Sym(Id(s::y))))) {
+            if let Some(m) = self.find_site(recv, c.name, &c.site) { if matches!(&m.body, MBody::Code(b) if b.body.line >= SYSTEM) { let l = l.borrow(); if let Some(Arr(row)) = l.first() { return Ok(Bool(*x >= 0 && *x < row.borrow().len() as i64 && *y >= 0 && *y < l.len() as i64)); } } }
+        } }
         let b = if let BlockArg::Code(b) = &c.blk { Some(self.mk_proc(b, env, fr)) } else { None }; let recv = recv.clone(); if line < SYSTEM { self.line.set(line); } self.exact.set(false);
         if let Some(m) = self.find_site(&recv, c.name, &c.site) { if self.kw_plan(c, &m).is_some() { let r = self.kw_run(c, &m, &recv, b.as_ref(), a); for x in a { x.assign(Nil); } return end_break(r, b.as_ref()); } }
         let Some((Node { k: N::Kwargs(kw), .. }, pos)) = c.args.split_last() else { unreachable!() }; let mut l: Vec<Value> = a[..pos.len()].iter_mut().map(std::mem::take).collect();
@@ -1126,7 +1130,7 @@ impl Interp {
             }
             N::SClass(body) => { let Class(c) = &fr.self_ else { return self.err("TypeError", "class << self is only supported in classes") }; self.class_body(c, body, false) }
             N::Eval(t, vars) => {
-                let t = self.eval(t, env, fr)?; let Str(t) = &t else { return self.err("TypeError", "eval needs a text") }; let t = t.s.borrow().to_string();
+                let t = self.eval(t, env, fr)?; let Str(t) = &t else { return self.err("TypeError", "eval needs a text") }; let t = t.s.borrow().string();
                 self.run_eval(&t, &fr.self_, &fr.cref, vars, Some(env), true)
             }
             N::Test(b, src) => self.run_test(&b.0, &b.1, src, env, fr),

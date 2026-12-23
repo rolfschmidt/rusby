@@ -15,7 +15,7 @@ impl Text {
     }
     #[inline(never)] fn long(s: String) -> Text { let mut s = std::mem::ManuallyDrop::new(s); Text { w: [s.as_mut_ptr() as u64, s.len() as u64, s.capacity() as u64 | LONG] } }
     /// Gives the memory away.
-    fn take(&mut self) -> String { let w = std::mem::replace(&mut self.w, [0; 3]); let t = Text { w }; if t.is_long() { let t = std::mem::ManuallyDrop::new(t); unsafe { String::from_raw_parts(t.w[0] as *mut u8, t.w[1] as usize, (t.w[2] & !LONG) as usize) } } else { t.to_string() } }
+    fn take(&mut self) -> String { let w = std::mem::replace(&mut self.w, [0; 3]); let t = Text { w }; if t.is_long() { let t = std::mem::ManuallyDrop::new(t); unsafe { String::from_raw_parts(t.w[0] as *mut u8, t.w[1] as usize, (t.w[2] & !LONG) as usize) } } else { t.string() } }
     pub fn push_str(&mut self, x: &str) {
         let n = self.len();
         if !self.is_long() && n + x.len() <= FIT { unsafe { std::ptr::copy_nonoverlapping(x.as_ptr(), (self.w.as_mut_ptr() as *mut u8).add(n), x.len()); } self.w[2] += (x.len() as u64) << 56; return; }
@@ -23,11 +23,20 @@ impl Text {
         if self.is_long() && (self.w[2] & !LONG) as usize >= n + x.len() { unsafe { std::ptr::copy_nonoverlapping(x.as_ptr(), (self.w[0] as *mut u8).add(n), x.len()); } self.w[1] += x.len() as u64; return; }
         let mut s = self.take(); s.push_str(x); *self = Text::from(s);
     }
+    /// A copy as `String`. `to_string` would take the slow way through the formatting of Rust.
+    #[inline] pub fn string(&self) -> String { String::from(&**self) }
     pub fn clear(&mut self) { *self = Text { w: [0; 3] }; }
     #[inline(always)] pub fn same(&self, o: &Text) -> bool { if self.is_long() { o.is_long() && **self == **o } else { self.w == o.w } }
     /// The words of a short text, they are different for different texts.
     #[inline(always)] pub fn short(&self) -> Option<[u64; 3]> { if self.is_long() { None } else { Some(self.w) } }
 }
+impl PartialEq for Text { fn eq(&self, o: &Text) -> bool { self.same(o) } }
+impl Eq for Text {}
+impl PartialOrd for Text { fn partial_cmp(&self, o: &Text) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
+/// By bytes. Two short ones are compared as numbers whose highest byte comes first, equal bytes leave it to the length.
+impl Ord for Text { #[inline] fn cmp(&self, o: &Text) -> std::cmp::Ordering { if self.is_long() || o.is_long() { return (**self).cmp(&**o); } let f = |t: &Text| t.w.map(|x| x.swap_bytes()); f(self).cmp(&f(o)) } }
+/// Adds a text to one that is put together. Short ones without calling the C library.
+#[inline(always)] pub fn add(o: &mut String, x: &str) { let n = x.len(); if n > FIT { o.push_str(x); return; } unsafe { let v = o.as_mut_vec(); v.reserve(FIT + 1); let k = v.len(); put(x.as_ptr(), v.as_mut_ptr().add(k), n); v.set_len(k + n); } }
 /// Copies up to 23 bytes without calling the C library.
 #[inline(always)] unsafe fn put(p: *const u8, q: *mut u8, n: usize) {
     if n >= 8 { if n > 16 { (q.add(8) as *mut u64).write_unaligned((p.add(8) as *const u64).read_unaligned()); } (q as *mut u64).write_unaligned((p as *const u64).read_unaligned()); (q.add(n - 8) as *mut u64).write_unaligned((p.add(n - 8) as *const u64).read_unaligned()); }

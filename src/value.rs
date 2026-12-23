@@ -382,6 +382,8 @@ impl HashObj {
 }
 
 impl Value {
+    /// Kind of the values of Z3, `main` compares it with a real one that needs no library.
+    pub const Z3_KIND: i32 = 18;
     /// The reference counter of everything that is not `plain`. All these kinds hold one `Rc`, whose counter comes first in memory
     /// (`main` checks that), so copying and dropping do not have to know which kind it is.
     #[inline(always)] unsafe fn count(&self) -> *mut usize { *(self as *const Value as *const *mut usize).add(1) }
@@ -396,7 +398,7 @@ impl Value {
         if let Str(t) = a { let b = t.s.borrow(); return l.iter().position(|x| matches!(x, Str(y) if Rc::ptr_eq(y, t) || y.s.borrow().same(&b))); }
         l.iter().position(|x| x == a)
     }
-    pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().to_string() } else { String::new() } }
+    pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().string() } else { String::new() } }
     #[inline(always)] pub fn plain(&self) -> bool { matches!(self, Nil | Int(_) | Bool(_) | Float(_) | Sym(_)) }
     /// `*self = v`, but the old value is only read if it has to be dropped.
     #[inline(always)] pub fn assign(&mut self, v: Value) { if self.plain() { unsafe { std::ptr::write(self, v) } } else { std::mem::replace(self, v).discard() } }
