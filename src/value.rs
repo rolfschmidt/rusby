@@ -54,7 +54,8 @@ pub struct Vec2T { pub x: Cell<Num>, pub y: Cell<Num>, pub frozen: Cell<bool> }
 pub struct StrT { pub s: RefCell<String>, ascii: Cell<u8>, pub frozen: Cell<bool>, hash: Cell<u64> }
 impl StrT {
     pub fn is_ascii(&self) -> bool { if self.ascii.get() == 0 { self.ascii.set(if self.s.borrow().is_ascii() { 1 } else { 2 }); } self.ascii.get() == 1 }
-    pub fn touch(&self) { self.ascii.set(0); }
+    /// Has to be called after every change.
+    pub fn touch(&self) { self.ascii.set(0); self.hash.set(0); }
 }
 
 /// Copies plain values inline, only shared ones need the reference count.
@@ -88,8 +89,8 @@ impl ObjT {
 }
 
 pub enum MBody { Code(Rc<Code>), Get(Id), Set(Id), Core(Id), Proc(Rc<ProcT>) }
-pub struct Method { pub name: Id, pub body: MBody, pub owner: u32, pub cref: Rc<ClassT>, pub frame: RefCell<Option<Rc<Frame>>>, /// variables of the last call, for the next one
-    pub env: RefCell<Option<Rc<Env>>> }
+pub struct Method { pub name: Id, pub body: MBody, pub owner: u32, pub cref: Rc<ClassT>, pub frame: RefCell<Option<Rc<Frame>>>, /// variables of finished calls, for the next ones
+    pub env: RefCell<Vec<Rc<Env>>> }
 
 pub struct ClassT {
     pub id: u32, pub name: Id, pub sup: Option<Rc<ClassT>>, pub module: bool, pub outer: Option<Rc<ClassT>>,
@@ -172,7 +173,8 @@ impl OMap {
 /// Insertion-ordered map with tombstones. Up to `FEW` entries are searched directly, more get a hash table that only
 /// holds hash and position, so copying a map never calculates a hash again.
 #[derive(Default)]
-pub struct Table { pub e: Vec<Option<(Value, Value)>>, tab: Vec<(u32, u32)>, live: usize, head: usize, /// used instead of `tab` if all keys are vectors close to each other
+pub struct Table { pub e: Vec<Option<(Value, Value)>>, tab: Vec<(u32, u32)>, live: usize, head: usize, /// entry and place in `tab` of the last hit, a script often asks for the same key again
+    last: Cell<(u32, u32)>, /// used instead of `tab` if all keys are vectors close to each other
     area: Option<Box<Area>> }
 /// Position + 1 in `Table::e` for every point of a rectangle, 0 for none.
 #[derive(Clone)]
@@ -198,11 +200,12 @@ impl Table {
     #[inline] fn find(&self, k: &Value) -> Option<(usize, usize)> {
         if let Some(a) = &self.area { return match a.cell(k) { Some(c) => { let i = a.at[c]; if i == 0 { None } else { Some((i as usize - 1, c)) } } /* a float vector may equal an integer one */ None if matches!(k, Vec2(v) if !matches!((v.x.get(), v.y.get()), (Num::I(_), Num::I(_)))) => self.e.iter().position(|x| matches!(x, Some(x) if same_key(&x.0, k))).map(|i| (i, 0)), None => None }; }
         if self.tab.is_empty() { return self.e.iter().position(|x| matches!(x, Some(x) if same_key(&x.0, k))).map(|i| (i, 0)); }
+        let (i, p) = self.last.get(); if let Some(Some(x)) = self.e.get(i as usize) { if same_key(&x.0, k) && self.tab.get(p as usize).map_or(false, |t| t.1 == i + 1) { return Some((i as usize, p as usize)); } }
         let h = hash_of(k); let m = self.tab.len() - 1; let mut p = h as usize & m;
         loop {
             let (th, ti) = self.tab[p];
             if ti == 0 { return None; }
-            if th == h { let i = ti as usize - 1; if let Some(x) = &self.e[i] { if same_key(&x.0, k) { return Some((i, p)); } } }
+            if th == h { let i = ti as usize - 1; if let Some(x) = &self.e[i] { if same_key(&x.0, k) { self.last.set((i as u32, p as u32)); return Some((i, p)); } } }
             p = (p + 1) & m;
         }
     }
@@ -257,8 +260,8 @@ impl Table {
     /// Copy with other values. Hashes and positions stay valid, because the keys stay equal.
     pub fn copy_with(&self, mut f: impl FnMut(&Value, &Value) -> (Value, Value)) -> OMap {
         let e: Vec<_> = self.e.iter().flatten().map(|(k, v)| Some(f(k, v))).collect();
-        if self.live == self.e.len() { return Table { e, tab: self.tab.clone(), live: self.live, head: 0, area: self.area.clone() }.into(); }
-        let mut m = Table { live: e.len(), e, tab: vec![], head: 0, area: None }; if m.e.len() > FEW { m.index(); } m.into()
+        if self.live == self.e.len() { return Table { e, tab: self.tab.clone(), live: self.live, head: 0, last: Default::default(), area: self.area.clone() }.into(); }
+        let mut m = Table { live: e.len(), e, tab: vec![], head: 0, last: Default::default(), area: None }; if m.e.len() > FEW { m.index(); } m.into()
     }
     fn compact(&mut self) { self.e.retain(|x| x.is_some()); self.head = 0; self.tab.clear(); self.area = None; if self.e.len() > FEW { self.index(); } }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &(Value, Value)> { self.e.iter().flatten() }
@@ -269,8 +272,8 @@ impl Table {
 }
 impl Clone for Table {
     fn clone(&self) -> Self {
-        if self.live == self.e.len() { return Table { e: self.e.clone(), tab: self.tab.clone(), live: self.live, head: 0, area: self.area.clone() }; }
-        let mut m = Table { e: self.e.iter().filter(|x| x.is_some()).cloned().collect(), tab: vec![], live: self.live, head: 0, area: None };
+        if self.live == self.e.len() { return Table { e: self.e.clone(), tab: self.tab.clone(), live: self.live, head: 0, last: Default::default(), area: self.area.clone() }; }
+        let mut m = Table { e: self.e.iter().filter(|x| x.is_some()).cloned().collect(), tab: vec![], live: self.live, head: 0, last: Default::default(), area: None };
         if m.e.len() > FEW { m.index(); }
         m
     }
@@ -365,7 +368,7 @@ impl Hash for Value {
         match self {
             Nil => h.write_u64(1), Bool(b) => h.write_u64(2 + *b as u64), Int(i) => h.write_i64(*i),
             Float(f) => if f.fract() == 0.0 && f.abs() < 9e15 { h.write_i64(*f as i64) } else { h.write_u64(f.to_bits()) },
-            Sym(x) => h.write_u64(x.0 as u64 + 0x1_0000_0000), Str(x) => { let mut c = x.hash.get(); if c == 0 || !x.frozen.get() { let b = x.s.borrow(); let mut f = Fx::default(); f.write(b.as_bytes()); f.write_u64(b.len() as u64); c = f.finish() | 1; x.hash.set(c); } h.write_u64(c) }
+            Sym(x) => h.write_u64(x.0 as u64 + 0x1_0000_0000), Str(x) => { let mut c = x.hash.get(); if c == 0 { let b = x.s.borrow(); let mut f = Fx::default(); f.write(b.as_bytes()); f.write_u64(b.len() as u64); c = f.finish() | 1; x.hash.set(c); } h.write_u64(c) }
             Arr(a) => { let a = a.borrow(); h.write_u64(a.len() as u64 + 77); for x in a.iter() { x.hash(h); } }
             Hash(m) | Set(m) => { let m = m.m.borrow(); let mut t = 0u64; for (k, v) in m.iter() { let mut f = Fx::default(); k.hash(&mut f); v.hash(&mut f); t = t.wrapping_add(f.finish()); } h.write_u64(t) }
             Vec2(v) => if let (Num::I(x), Num::I(y)) = (v.x.get(), v.y.get()) { h.write_i64(x); h.write_i64(y) } else { v.x.get().v().hash(h); v.y.get().v().hash(h) },

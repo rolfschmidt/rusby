@@ -123,3 +123,34 @@ p keep.map(&:call), keep.map(&:call)
 s = 0
 N.times { |i| s += [1, 2, 3][i % 4] || 10; s -= { a: 1, 'b' => 2 }['b'] }
 p s, (N.times.map { |i| i > 3 ? i : nil }).compact.size
+# calls with blocks and yield
+def twice(x) = yield(x) + yield(x + 1)
+def pair_up(l)
+  l.each { |v| yield v, v * 2 }
+end
+def none = yield
+def text(n)
+  n.times { |i| return "found #{i}" if yield("s#{i}", i) }
+  'nothing'
+end
+sum = 0
+found = []
+N.times do |i|
+  sum += twice(i) { |v| next 1 if v % 5 == 0; v }
+  pair_up([i, 1]) { |a, b| sum += b - a }
+  sum += none { i } + (none { break 3 } || 0)
+  found = [text(4) { |s, k| s == 's2' && k == 2 }, text(2) { |s| s.nil? }]
+  sum += [3, 1, 2].sort_by { |v| -v }.each_slice(2).map { |s| s.sum }.max
+  sum -= [1, 2, 3].inject { |a, b| a * b } + { 1 => 2 }.map { |k, v| k + v }.first
+end
+p sum, found
+begin
+  none
+rescue LocalJumpError => e
+  p e.message
+end
+errors = 0
+N.times { |i| begin; twice(i) { |v| raise ArgumentError, 'x' if v % 3 == 0; v }; rescue ArgumentError; errors += 1; end }
+p errors
+def deep(n, &b) = n == 0 ? b.call(1) : deep(n - 1) { |x| b.call(x + 1) }
+p (1..400).map { |i| deep(i % 6) { |x| x * 2 } }.sum

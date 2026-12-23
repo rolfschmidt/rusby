@@ -12,7 +12,7 @@ pub const CORE: &[(&str, &str)] = &[("Object", ""), ("NilClass", "Object"), ("Tr
     ("Symbol", "Object"), ("String", "Object"), ("Array", "Object"), ("Hash", "Object"), ("Set", "Object"), ("Vector", "Object"), ("Range", "Object"), ("Proc", "Object"), ("Regexp", "Object"),
     ("Class", "Object"), ("Heap", "Object"), ("Enumerator", "Object"), ("MatchData", "Object"), ("Map", "Hash"), ("Struct", "Object"),
     ("Exception", "Object"), ("StandardError", "Exception"), ("RuntimeError", "StandardError"), ("ArgumentError", "StandardError"), ("NameError", "StandardError"), ("NoMethodError", "NameError"), ("TypeError", "StandardError"),
-    ("ZeroDivisionError", "StandardError"), ("IndexError", "StandardError"), ("KeyError", "IndexError"), ("StopIteration", "IndexError"), ("RangeError", "StandardError"), ("SyntaxError", "Exception"), ("NotImplementedError", "Exception"),
+    ("ZeroDivisionError", "StandardError"), ("LocalJumpError", "StandardError"), ("IndexError", "StandardError"), ("KeyError", "IndexError"), ("StopIteration", "IndexError"), ("RangeError", "StandardError"), ("SyntaxError", "Exception"), ("NotImplementedError", "Exception"),
     ("Kernel", "+"), ("Comparable", "+"), ("Enumerable", "+"), ("Math", "+"), ("Parallel", "+"), ("Marshal", "+"), ("File", "+"), ("Time", "Object"), ("Process", "+"), ("Module", "Object"), ("Digest", "+"), ("ENV", "+"), ("JSON", "+"), ("BigDecimal", "Numeric"), ("Z3", "+"), ("Z3::Expr", "Object")];
 pub mod k { pub const NIL: usize = 1; pub const TRUE: usize = 2; pub const FALSE: usize = 3; pub const INT: usize = 5; pub const FLOAT: usize = 6; pub const SYM: usize = 7; pub const STR: usize = 8;
     pub const ARR: usize = 9; pub const HASH: usize = 10; pub const SET: usize = 11; pub const VEC: usize = 12; pub const RANGE: usize = 13; pub const PROC: usize = 14; pub const REGEX: usize = 15; pub const CLASS: usize = 16;
@@ -167,9 +167,9 @@ impl Interp {
         f
     }
     /// Variables for a call, all nil.
-    #[inline] fn vars(m: &Method, c: &Code) -> Rc<Env> { match m.env.borrow_mut().take() { Some(e) => e, None => Env::new(c.nslots, None) } }
+    #[inline] fn vars(m: &Method, c: &Code) -> Rc<Env> { match m.env.borrow_mut().pop() { Some(e) => e, None => Env::new(c.nslots, None) } }
     /// Keeps them for the next call, unless a block still uses them.
-    #[inline] fn keep(m: &Method, e: Rc<Env>) { if Rc::strong_count(&e) == 1 { e.reset(); *m.env.borrow_mut() = Some(e); } }
+    #[inline] fn keep(m: &Method, e: Rc<Env>) { if Rc::strong_count(&e) == 1 { e.reset(); let mut l = m.env.borrow_mut(); if l.len() < 64 { l.push(e); } } }
     #[inline(always)] fn run_code(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Res { from_raw(self.run_code_raw(m, c, r, env, fr)) }
     #[inline(never)] fn run_code_raw(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Raw { to_raw(self.run_code_body(m, c, r, env, fr)) }
     #[inline(always)] fn run_code_body(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Res {
@@ -450,22 +450,31 @@ impl Interp {
         } else if let Some(r) = self.kw_call(c, recv, b.as_ref(), env, fr)? { r } else { let a = self.args(&c.args, env, fr)?; self.dispatch(c, recv, &a, b.as_ref(), fr) };
         end_break(res, b.as_ref())
     }
-    /// A call without a block whose receiver and arguments are ready, for machine code.
-    pub fn call_vals(&self, c: &Call, line: u32, fr: F, recv: &Value, a: &mut [Value]) -> Res {
-        if let Some(v) = self.attr(recv, c) { return Ok(v); }
+    /// A call whose receiver and arguments are ready, for machine code. The arguments are gone afterwards.
+    pub fn call_vals(&self, c: &Call, line: u32, env: E, fr: F, recv: &Value, a: &mut [Value]) -> Res {
+        if let BlockArg::Code(b) = &c.blk { let b = self.mk_proc(b, env, fr); let r = self.call_ready(c, line, fr, recv, a, Some(&b)); for x in a { x.assign(Nil); } return end_break(r, Some(&b)); }
+        let r = self.call_ready(c, line, fr, recv, a, None); for x in a { x.assign(Nil); } r
+    }
+    #[inline(always)] fn call_ready(&self, c: &Call, line: u32, fr: F, recv: &Value, a: &mut [Value], b: Option<&Rc<ProcT>>) -> Res {
+        if a.is_empty() && b.is_none() { if let Some(v) = self.attr(recv, c) { return Ok(v); } }
         if line < SYSTEM { self.line.set(line); } self.exact.set(false);
         let found = self.find_site(recv, c.name, &c.site);
         if let Some(m) = &found { if let MBody::Code(code) = &m.body { if let (Some(l), false) = (&code.params.slots, code.zsuper) { if l.len() == a.len() {
             let recv = recv.clone(); let new = Self::vars(m, code); for (i, x) in l.iter().zip(a) { new.set(*i as usize, std::mem::replace(x, Nil)); }
-            if code.pure > 0 && !code.jit[0].ready() && c.site.miss.get() < 60 && self.depth.get() < 100_000 {
-                if code.jit[0].soon(self) { let nf = self.frame(m, code, &recv, &[], None); code.jit[0].get(self, &code.body, crate::jit::Kind::Method, false, &recv); drop(nf); }
+            if code.pure > 0 && b.is_none() && !code.jit[0].ready() && c.site.miss.get() < 60 && self.depth.get() < 100_000 {
+                if code.jit[0].soon(self) { code.jit[0].get(self, &code.body, crate::jit::Kind::Method, false, &recv); }
                 let r = if code.pure == 2 { self.check(&code.body, &new, &recv).map(Bool) } else { self.calc(&code.body, &new, &recv).map(Int) };
                 if let Some(v) = r { c.site.miss.set(0); Self::keep(m, new); return Ok(v); } c.site.miss.set(c.site.miss.get() + 1);
             }
-            let nf = self.frame(m, code, &recv, &[], None); let r = self.run_code(m, code, &recv, &new, nf); Self::keep(m, new); return r;
+            let nf = self.frame(m, code, &recv, &[], b); let r = self.run_code(m, code, &recv, &new, nf); Self::keep(m, new); return r;
         } } } }
-        let recv = recv.clone(); if found.is_none() && c.recv.is_some() { return self.core_call(&recv, c.name, a, None); }
-        self.dispatch(c, &recv, a, None, fr)
+        let recv = recv.clone(); if found.is_none() && c.recv.is_some() { return self.core_call(&recv, c.name, a, b); }
+        self.dispatch(c, &recv, a, b, fr)
+    }
+    pub fn yield_vals(&self, n: &Node, fr: F, a: &mut [Value]) -> Res {
+        let Some(b) = &fr.block else { for x in a { x.assign(Nil); } self.mark(n); return self.err("LocalJumpError", "no block given (yield)"); };
+        if let [x] = a { return self.call1(b, std::mem::replace(x, Nil)); }
+        let r = self.call(b, a); for x in a { x.assign(Nil); } r
     }
     /// Calls that need no intermediate list: `[a, b].max` and `list[from..to].size`.
     #[inline] fn shortcut(&self, c: &Call, rn: &Node, env: E, fr: F) -> Res<Option<Value>> {
@@ -767,7 +776,7 @@ impl Interp {
         let v = match &c.recv { None => me, Some(Node { k: N::SelfV, .. }) => me, Some(r) => Self::local(r, env)? };
         if let (Vec2(p), true, 1) = (v, c.args.is_empty(), kind) { let x = match c.name.0 { s::x => p.x.get(), s::y => p.y.get(), _ => return None }; return match x { Num::I(x) if self.core_only(v, c.name, &c.site) => Some(x), _ => None }; }
         if c.site.key.get() != (self.key_of(v), self.ver.get()) { self.find_site(v, c.name, &c.site); }
-        let field = |s: Id| if let (Obj(o), true, 1) = (v, c.args.is_empty(), kind) { o.iv.borrow().iter().find(|x| x.0 == s).and_then(|x| if let Int(i) = x.1 { Some(i) } else { None }) } else { None };
+        let field = |s: Id| if let (Obj(o), true, 1) = (v, c.args.is_empty(), kind) { let l = o.iv.borrow(); let p = l.iter().position(|x| x.0 == s)?; c.site.field.set((s.0, p as u32)); if let Int(i) = l[p].1 { Some(i) } else { None } } else { None };
         let m = match &*c.site.m.borrow() {
             Some(m) => match &m.body { MBody::Get(s) => return field(*s), MBody::Code(code) if code.pure == kind => m.clone(), _ => return None },
             None => return if let Obj(o) = v { if o.class.has_field(c.name) { field(c.name) } else { None } } else { None },
@@ -776,6 +785,8 @@ impl Interp {
     }
     fn calc_method(&self, m: &Method, code: &Code, c: &Call, v: &Value, env: E, me: &Value) -> Option<i64> {
         let l = code.params.slots.as_ref()?; if l.len() != c.args.len() || l.len() > 4 || self.depth.get() > 100_000 { return None; }
+        // machine code is faster, the caller takes the normal way to it
+        if code.jit[0].ready() { return None; } if code.jit[0].soon(self) { code.jit[0].get(self, &code.body, crate::jit::Kind::Method, false, v); return None; }
         let mut a = [0; 4]; for (x, n) in a.iter_mut().zip(&c.args) { *x = self.calc(n, env, me)?; }
         let new = Self::vars(m, code); for (i, x) in l.iter().zip(a) { new.set(*i as usize, Int(x)); }
         self.depth.set(self.depth.get() + 1);
@@ -974,7 +985,7 @@ impl Interp {
             N::Redo => Err(Box::new(Ctrl::Redo)), N::Retry => Err(Box::new(Ctrl::Retry)),
             N::Yield(a) => {
                 let a = self.args(a, env, fr)?;
-                match &fr.block { Some(b) => { let b = b.clone(); self.call(&b, &a) } None => { self.mark(n); self.err("StandardError", "no block given (yield)") } }
+                match &fr.block { Some(b) => { let b = b.clone(); self.call(&b, &a) } None => { self.mark(n); self.err("LocalJumpError", "no block given (yield)") } }
             }
             N::Super(a, b) => {
                 let args = match a { Some(a) => self.args(a, env, fr)?, None => fr.args.clone() };

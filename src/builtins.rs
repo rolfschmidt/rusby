@@ -5,7 +5,6 @@ use crate::interp::{k, Interp, Sym2};
 use crate::value::{Value::*, *};
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::fmt::Write as _;
 use std::rc::Rc;
 
 type Blk<'a> = Option<&'a Rc<ProcT>>;
@@ -32,10 +31,23 @@ pub fn to_i(s: &str, base: u32) -> Option<i64> {
     for c in t.chars() { if c == '_' { continue; } match c.to_digit(base) { Some(d) => n = n.checked_mul(base as i64)?.checked_add(d as i64)?, None => break } }
     Some(if neg { -n } else { n })
 }
+/// Appends an integer, two digits at a time.
+fn push_int(o: &mut String, i: i64) {
+    const D: [u8; 200] = { let mut d = [0; 200]; let mut i = 0; while i < 100 { d[i * 2] = b'0' + (i / 10) as u8; d[i * 2 + 1] = b'0' + (i % 10) as u8; i += 1; } d };
+    let mut b = [0u8; 20]; let mut p = 20; let mut m = i.unsigned_abs();
+    while m >= 100 { let r = (m % 100) as usize * 2; m /= 100; p -= 2; b[p] = D[r]; b[p + 1] = D[r + 1]; }
+    if m >= 10 { p -= 2; b[p] = D[m as usize * 2]; b[p + 1] = D[m as usize * 2 + 1]; } else { p -= 1; b[p] = b'0' + m as u8; }
+    if i < 0 { p -= 1; b[p] = b'-'; }
+    o.push_str(unsafe { std::str::from_utf8_unchecked(&b[p..]) });
+}
 fn radix(n: i64, b: i64) -> String {
     if n == 0 { return "0".into(); }
     let (mut m, b, mut o, mut p) = (n.unsigned_abs(), b as u64, [0u8; 65], 65);
-    if b == 2 { while m > 0 { p -= 1; o[p] = b'0' + (m & 1) as u8; m >>= 1; } } else { while m > 0 { p -= 1; o[p] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(m % b) as usize]; m /= b; } }
+    if b == 2 {
+        // eight digits at once: every bit goes to the lowest place of its own byte
+        while m >= 256 { p -= 8; let x = (m & 255).wrapping_mul(0x8040_2010_0804_0201) >> 7 & 0x0101_0101_0101_0101; o[p..p + 8].copy_from_slice(&(x | 0x3030_3030_3030_3030).swap_bytes().to_be_bytes()); m >>= 8; }
+        while m > 0 { p -= 1; o[p] = b'0' + (m & 1) as u8; m >>= 1; }
+    } else { while m > 0 { p -= 1; o[p] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(m % b) as usize]; m /= b; } }
     if n < 0 { p -= 1; o[p] = b'-'; }
     unsafe { std::str::from_utf8_unchecked(&o[p..]) }.to_string()
 }
@@ -64,7 +76,7 @@ impl Interp {
     pub fn to_s(&self, v: &Value) -> Res<String> { let mut o = String::new(); self.to_s_into(v, &mut o)?; Ok(o) }
     pub fn to_s_into(&self, v: &Value, o: &mut String) -> Res<()> {
         match v {
-            Str(s) => o.push_str(&s.s.borrow()), Int(i) => { let _ = write!(o, "{i}"); } Nil => {} Sym(s) => o.push_str(&s.str()), Bool(b) => o.push_str(if *b { "true" } else { "false" }), Float(f) => o.push_str(&fmt_f(*f)), Big(b) => o.push_str(&b.text(10)), Dec(d) => o.push_str(&d.text()),
+            Str(s) => o.push_str(&s.s.borrow()), Int(i) => push_int(o, *i), Nil => {} Sym(s) => o.push_str(&s.str()), Bool(b) => o.push_str(if *b { "true" } else { "false" }), Float(f) => o.push_str(&fmt_f(*f)), Big(b) => o.push_str(&b.text(10)), Dec(d) => o.push_str(&d.text()),
             Vec2(p) => { self.to_s_into(&p.x.get().v(), o)?; o.push('_'); self.to_s_into(&p.y.get().v(), o)?; }
             Class(c) => o.push_str(&c.name.str()), Z3(x) => o.push_str(&self.z3_str(x)?),
             Match(m) => self.to_s_into(&m.g(0), o)?,
@@ -304,7 +316,7 @@ impl Interp {
             s::upto | s::downto => { let Some(b) = b else { return self.enumtr(r, n, a) }; let e = self.int(a.get(0))?; let mut x = i; if n.0 == s::upto { while x <= e { self.run_block(b, &[Int(x)])?; x += 1; } } else { while x >= e { self.run_block(b, &[Int(x)])?; x -= 1; } } r.clone() }
             s::step => { let Some(b) = b else { return self.enumtr(r, n, a) }; let (e, st) = (self.int(a.get(0))?, if a.len() > 1 { self.int(a.get(1))? } else { 1 }); let mut x = i; while if st > 0 { x <= e } else { x >= e } { self.call1(b, Int(x))?; x += st; } r.clone() }
             s::to_i | s::to_int | s::floor | s::ceil | s::truncate => r.clone(), s::round => match a.get(0) { Some(Int(d)) if *d < 0 => { let p = 10i64.pow(-*d as u32); Int((i as f64 / p as f64).round() as i64 * p) } _ => r.clone() }, s::to_f => Float(i as f64), s::abs => match i.checked_abs() { Some(x) => Int(x), None => self.big_op(Sym2(s::op_mul), r, &Int(-1))? }, s::abs2 => self.big_op(Sym2(s::op_mul), r, r)?, s::op_neg => match i.checked_neg() { Some(x) => Int(x), None => self.big_op(Sym2(s::op_mul), r, &Int(-1))? }, s::op_inv => Int(!i),
-            s::to_s | s::inspect => if let Some(Int(b)) = a.get(0) { Value::ascii(radix(i, *b)) } else { Value::ascii(i.to_string()) },
+            s::to_s | s::inspect => if let Some(Int(b)) = a.get(0) { Value::ascii(radix(i, *b)) } else { let mut o = String::with_capacity(20); push_int(&mut o, i); Value::ascii(o) },
             s::chr => Value::string(char::from_u32(i as u32).unwrap_or('?').to_string()), s::ord => r.clone(), s::zero_q => Bool(i == 0), s::positive_q => Bool(i > 0), s::negative_q => Bool(i < 0), s::nonzero_q => if i == 0 { Nil } else { r.clone() }, s::even_q => Bool(i % 2 == 0), s::odd_q => Bool(i % 2 != 0), s::integer_q => Bool(true), s::size => Int(8),
             s::succ | s::next => self.add(r, &Int(1))?, s::pred => self.add(r, &Int(-1))?, s::gcd => Int(gcd(i, self.int(a.get(0))?)), s::lcm => return self.err("TypeError", "integer expected"),
             s::digits => { let mut v = vec![]; let mut x = i.abs(); loop { v.push(Int(x % 10)); x /= 10; if x == 0 { break; } } Value::arr(v) }
@@ -378,7 +390,7 @@ impl Interp {
             s::hex => to_int(&t.s.borrow(), 16), s::to_f => { let b = t.s.borrow(); let x = b.trim(); let e = (0..=x.len()).rev().find(|i| x.is_char_boundary(*i) && x[..*i].parse::<f64>().is_ok()).unwrap_or(0); Float(x[..e].parse().unwrap_or(0.0)) }
             s::op_add => { let Some(Str(q)) = a.get(0) else { return self.err("TypeError", format!("no implicit conversion of {} into String", self.inspect(a.get(0).unwrap_or(&Nil))?)) }; let x = t.s.borrow(); let y = q.s.borrow(); let mut o = String::with_capacity(x.len() + y.len()); o.push_str(&x); o.push_str(&y); Value::string(o) }
             s::op_mul => Value::string(t.s.borrow().repeat(self.int(a.get(0))?.max(0) as usize)),
-            s::op_shl | s::concat => { for x in a { let x = if let Int(i) = x { char::from_u32(*i as u32).unwrap_or('?').to_string() } else { self.strg(Some(x))? }; t.s.borrow_mut().push_str(&x); } t.touch(); r.clone() }
+            s::op_shl | s::concat => { t.touch(); for x in a { let x = if let Int(i) = x { char::from_u32(*i as u32).unwrap_or('?').to_string() } else { self.strg(Some(x))? }; t.s.borrow_mut().push_str(&x); } t.touch(); r.clone() }
             s::op_mod => { let l = if let Arr(l) = &a[0] { l.borrow().to_vec() } else { a.to_vec() }; Value::string(self.format(&t.s.borrow(), &l)?) }
             s::op_eq | s::op_eqq | s::eql_q => Bool(r == &a[0]),
             s::op_match => match &a[0] { Regex(_) => return self.builtin(&a[0], n, std::slice::from_ref(r), None), _ => Nil },

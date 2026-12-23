@@ -85,3 +85,21 @@ rescue NoMethodError
 end
 z = [[1, 2].map { |g| o.log[g] = g * 2 }, o.log]
 p z, 255.to_s(2), -5.to_s(3), 0.to_s(2)
+nums = [0, 5, 9, 10, 99, 100, 101, 999, 12345, -1, -10, -99, -100, 9223372036854775807, -9223372036854775808, 1000000]
+p nums.map(&:to_s), nums.map { |n| "<#{n}>" }, nums.map { |n| n.to_s(2) }, (0..99).map { |n| "#{n}" }.join, 256.to_s(2), 65535.to_s(2), 511.to_s(2)
+key = 'ab'
+store = { 'ab' => 1, 'abc' => 2 }
+copy = key.dup
+p store[copy]
+copy << 'c'
+p store[copy], copy.hash == 'abc'.hash
+copy[0] = 'x'
+p store[copy], [copy, 'q'].hash == ['xbc', 'q'].hash
+copy.replace('ab')
+p store[copy]
+copy.insert(2, 'c')
+p store[copy]
+copy.chop! if copy.respond_to?(:chop!)
+many = {}
+2000.times { |n| many["k#{n % 700}"] ||= 0; many["k#{n % 700}"] += n; many.delete("k#{n % 13}") if n % 5 == 0; many["k#{n % 7}"] = many["k#{n % 7}"].to_i + 1 }
+p many.size, many.values.sum, many.keys.last, many['k3'], many['k699']

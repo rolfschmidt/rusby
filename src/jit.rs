@@ -120,8 +120,16 @@ extern "C" fn h_index(it: &Interp, n: &Node, l: &Value, k: &Value) -> Two {
 }
 extern "C" fn h_put(it: &Interp, n: &Node, l: &Value, k: *mut Value, t: u64, p: u64) -> Two { let (k, v) = unsafe { (k.read(), val(t, p)) }; it.mark(n); let l = l.clone(); two(it.put(&l, k, v).map(|_| Nil)) }
 extern "C" fn h_hot(it: &Interp, n: &Node, env: &Rc<Env>, fr: &Rc<Frame>, l: &Value, a: Option<&Value>) -> Two { let N::Call(c) = &n.k else { unreachable!() }; let r = it.hot_vals(c, n.line, env, fr, l, a); if r.is_err() { it.mark_err(n, &r); } two(r) }
-/// A method call without a block, receiver and arguments are ready.
-extern "C" fn h_call(it: &Interp, n: &Node, fr: &Rc<Frame>, l: Option<&Value>, a: *mut Value) -> Two { let N::Call(c) = &n.k else { unreachable!() }; let r = it.call_vals(c, n.line, fr, l.unwrap_or(&fr.self_), unsafe { std::slice::from_raw_parts_mut(a, c.args.len()) }); if r.is_err() { it.mark_err(n, &r); } two(r) }
+/// A method call, receiver and arguments are ready.
+extern "C" fn h_call(it: &Interp, n: &Node, fr: &Rc<Frame>, l: Option<&Value>, a: *mut Value, env: &Rc<Env>) -> Two { let N::Call(c) = &n.k else { unreachable!() }; let r = it.call_vals(c, n.line, env, fr, l.unwrap_or(&fr.self_), unsafe { std::slice::from_raw_parts_mut(a, c.args.len()) }); if r.is_err() { it.mark_err(n, &r); } two(r) }
+/// `"a#{b}c"`, takes over the values.
+extern "C" fn h_text(it: &Interp, n: &Node, a: *mut Value) -> Two {
+    let N::DStr(l) = &n.k else { unreachable!() }; let mut o = String::with_capacity(24); let mut i = 0; let mut r = Ok(());
+    for x in l { if let N::Str(t, _) = &x.k { o.push_str(t); } else { let v = unsafe { a.add(i).read() }; i += 1; if r.is_ok() { r = it.to_s_into(&v, &mut o); } v.discard(); } }
+    two(r.map(|_| Value::string(o)))
+}
+/// `yield`, takes over the arguments.
+extern "C" fn h_yield(it: &Interp, n: &Node, fr: &Rc<Frame>, a: *mut Value) -> Two { let N::Yield(l) = &n.k else { unreachable!() }; two(it.yield_vals(n, fr, unsafe { std::slice::from_raw_parts_mut(a, l.len()) })) }
 /// A list of values that wait on the stack.
 extern "C" fn h_list(a: *const Value, n: usize) -> Two { two(Ok(Value::arr((0..n).map(|i| unsafe { a.add(i).read() }).collect()))) }
 /// The current value for `l[k] += x` and `l[k] ||= x`.
@@ -182,7 +190,7 @@ fn compile(it: &Interp, n: &Node, kind: Kind, void: bool, me: &Value) -> Option<
     j.a.bind(done);
     j.a.b.extend([0x48, 0x81, 0xc4]); let back = j.a.b.len(); j.a.i32(0);
     j.a.b.extend([0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0x5d, 0xc3]);
-    if j.native < 2 { return None; }
+    if j.native < 1 { return None; }
     let size = (j.max * 16 + 8) as i32; let mut b = j.a.finish();
     for p in [frame, back] { b[p..p + 4].copy_from_slice(&size.to_le_bytes()); }
     place(&b)
@@ -263,22 +271,31 @@ impl Jit {
                 self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R12); self.a.mov(RCX, R13);
                 self.a.call(f!(h_hot, (&Interp, &Node, &Rc<Env>, &Rc<Frame>, &Value, Option<&Value>))); self.a.bind(end); self.release(&used); self.check();
             }
-            N::Call(c) if !c.hot && c.simple && !c.safe && matches!(c.blk, BlockArg::None) && c.args.len() <= 8 && !matches!(&c.recv, Some(Node { k: N::Idx(b, _), .. }) if matches!(b.1.k, N::Range(..))) && (!(c.recv.is_none() && c.args.is_empty()) || c.site.field.get().0 != 0) => {
-                if c.args.is_empty() && c.site.field.get().0 != 0 {
+            N::Call(c) if !c.hot && c.simple && !c.safe && !matches!(c.blk, BlockArg::Pass(_)) && c.args.len() <= 8 && !matches!(&c.recv, Some(Node { k: N::Idx(b, _), .. }) if matches!(b.1.k, N::Range(..))) && (!(c.recv.is_none() && c.args.is_empty()) || c.site.field.get().0 != 0 || matches!(c.blk, BlockArg::Code(_))) => {
+                if c.args.is_empty() && c.site.field.get().0 != 0 && matches!(c.blk, BlockArg::None) {
                     // an attribute of the receiver or of the object itself
                     self.native += 1; let l = c.recv.as_ref().filter(|r| !matches!(r.k, N::SelfV)).map(|r| self.arg(r, true)); let (long, end) = (self.a.label(), self.a.label());
                     match &l { Some(l) => self.addr(R8, l), None => { self.a.load(R8, R13, 0); self.a.lea(R8, R8, 16 + Frame::SELF); } }
                     self.a.mov(R9, R8); self.inline(c, R8, long); self.a.jmp(end); self.a.bind(long);
                     if c.recv.is_none() { self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R12); self.a.mov(RCX, R13); self.a.call(f!(h_eval, (&Interp, &Node, &Rc<Env>, &Rc<Frame>))); }
-                    else { self.a.mov(RCX, R9); self.a.imm(R8, 8); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R13); self.a.call(f!(h_call, (&Interp, &Node, &Rc<Frame>, Option<&Value>, *mut Value))); }
+                    else { self.a.mov(RCX, R9); self.a.imm(R8, 8); self.a.mov(R9, R12); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R13); self.a.call(f!(h_call, (&Interp, &Node, &Rc<Frame>, Option<&Value>, *mut Value, &Rc<Env>))); }
                     self.a.bind(end); if let Some(l) = l { self.release(&[l]); } self.check(); return;
                 }
                 self.native += 1; let l = c.recv.as_ref().filter(|r| !matches!(r.k, N::SelfV)).map(|r| self.arg(r, c.args.iter().all(pure_)));
                 let first = self.live; for x in &c.args { self.expr(x); self.push(); }
                 match &l { Some(l) => { self.addr(RCX, l); } None => self.a.imm(RCX, 0) }
-                self.a.lea(R8, RSP, slot(first)); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R13);
-                self.a.call(f!(h_call, (&Interp, &Node, &Rc<Frame>, Option<&Value>, *mut Value)));
+                self.a.lea(R8, RSP, slot(first)); self.a.mov(R9, R12); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R13);
+                self.a.call(f!(h_call, (&Interp, &Node, &Rc<Frame>, Option<&Value>, *mut Value, &Rc<Env>)));
                 self.live = first; if let Some(l) = l { self.release(&[l]); } self.check();
+            }
+            N::DStr(l) if l.iter().filter(|x| !matches!(x.k, N::Str(..))).count() <= 8 => {
+                self.native += 1; let first = self.live; for x in l { if !matches!(x.k, N::Str(..)) { self.expr(x); self.push(); } } self.live = first;
+                self.a.lea(RDX, RSP, slot(first)); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_text, (&Interp, &Node, *mut Value))); self.check();
+            }
+            N::Yield(l) if l.len() <= 8 && !l.iter().any(|x| matches!(x.k, N::Splat(_) | N::Kwargs(_) | N::DSplat(_))) => {
+                self.native += 1; let first = self.live; for x in l { self.expr(x); self.push(); }
+                self.a.lea(RCX, RSP, slot(first)); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R13); self.a.call(f!(h_yield, (&Interp, &Node, &Rc<Frame>, *mut Value)));
+                self.live = first; self.check();
             }
             N::Array(l) if !l.is_empty() && l.len() <= 16 && !l.iter().any(|x| matches!(x.k, N::Splat(_) | N::Kwargs(_) | N::DSplat(_))) => {
                 self.native += 1; let first = self.live; for x in l { self.expr(x); self.push(); } self.live = first;

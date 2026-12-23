@@ -29,7 +29,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Documentation | Every helper has an entry with example and return value in the reference of the README. `rusby doc NAME` searches it, a test checks the examples. Benchmark, contributing and license stay at the end of the README |
 | Errors | Show the source line with a mark. A missing `end` names the open block, uncaught errors show the call chain, unknown names get a suggestion |
 | License | MIT. Contributions are unlikely to be accepted, nothing that makes the language slower in general |
-| Benchmark | The days in the repository `rusby-benchmark`, compared with the latest stable Ruby only. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself. The README shows a table per year. Measure Ruby and rusby one after the other, twice, and take the better run of each. Update it after every full run and report what changed per year |
+| Benchmark | The days in the repository `rusby-benchmark`, compared with the latest stable Ruby only. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself. The README shows a table per year. Ruby does not change, so its times stay as they are until a new version comes. Take the better of two rusby runs, update the table after every full run and report what changed per year |
 
 ## Layout
 
@@ -62,15 +62,16 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - `map[y][x]` and `list[i] += n` work on the entry in place (`nested`, `op_entry`).
 - Methods that only calculate (`Code::pure`), such as `manhattan` or `overlaps?`, are done by `calc` without a call. If something else than an
   integer turns up, the call runs the normal way. Other methods use their variables again (`vars`, `keep`).
-- `each`, `times` and similar run their block without a result (`run_block`).
+- `each`, `times` and similar run their block without a result (`run_block`). The usual iterators over lists and ranges skip the general way (`each_fast`).
+- A text remembers its hash until it changes, so every change has to call `touch`. A hash remembers its last hit (`last`).
 - Taking elements off the front of a list only moves its start (`src/list.rs`).
 - Operators have short ways too, until a script defines one for a built-in type (`redef`).
 - `return x` and `next x` at the end of a body become plain values, guards like `next if a` become a branch (`tail` in the parser).
 - A method without blocks reuses its call frame, arguments go straight into its variables.
 - `shortest_path` copies the path only for a `skip_on` that reads `path` or `seen`.
 
-The JIT (`src/jit.rs`) translates code after 300 runs. Integers, conditions, local variables and jumps become machine code, every
-other node calls the interpreter. Variables stay in their `Env`, so there is never a way back to take. A new node type needs no
+The JIT (`src/jit.rs`) translates code after 300 runs. Integers, conditions, local variables, list
+entries, attributes, coordinates and jumps become machine code, every other node calls the interpreter. Variables stay in their `Env`, so there is never a way back to take. A new node type needs no
 change there. `RUSBY_JIT=0` switches it off, `RUSBY_JIT=1` translates at the first run. `tests/all.sh` runs everything both ways.
 
 Two things keep the processor from waiting, do not undo them:
