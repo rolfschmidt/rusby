@@ -27,6 +27,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Dependencies | No crates |
 | Documentation | Every helper has an entry with example and return value in the reference of the README. `rusby doc NAME` searches it, a test checks the examples |
 | Errors | Show the source line with a mark. A missing `end` names the open block, uncaught errors show the call chain, unknown names get a suggestion |
+| License | MIT. Contributions are unlikely to be accepted, nothing that makes the language slower in general |
 | Benchmark | The days in the repository `advent-of-prompt`, compared with the latest stable Ruby only. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself |
 
 ## Layout

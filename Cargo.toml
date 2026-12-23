@@ -2,6 +2,7 @@
 name = "rusby"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Small, fast scripting language with Ruby syntax for Advent of Code"
 
 

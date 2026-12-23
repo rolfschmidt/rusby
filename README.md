@@ -98,6 +98,15 @@ end
 
 How it is built and which decisions were made: [AGENTS.md](AGENTS.md).
 
+## Contributing
+
+rusby is a fun project for my own Advent of Code solutions. It is not meant to replace Ruby. It is unlikely that I
+accept contributions, and nothing that makes the language slower in general. Feel free to fork it.
+
+## License
+
+[MIT](LICENSE)
+
 ## Reference
 
 Every entry shows an example and its return value, a test checks them all. In the terminal, `rusby doc shortest` shows
