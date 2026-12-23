@@ -929,7 +929,7 @@ fn heap_key(p: &Rc<ProcT>) -> Option<bool> {
     match &c.body.k { N::Bin(op @ (Op::Lt | Op::Gt), b, _) if c.params.plain == Some(2) && same(&b.0, &b.1) => Some(*op == Op::Gt), _ => None }
 }
 
-pub fn pair(a: Value, b: Option<Value>) -> Value { match b { Some(b) => Value::arr(vec![a, b]), None => a } }
+#[inline(always)] pub fn pair(a: Value, b: Option<Value>) -> Value { match b { Some(b) => Value::arr(vec![a, b]), None => a } }
 
 fn md5(d: &[u8]) -> String {
     const S: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];

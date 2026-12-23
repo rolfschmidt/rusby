@@ -128,7 +128,9 @@ impl Interp {
     pub fn send(&self, r: &Value, name: Id, a: &[Value], b: Option<&Rc<ProcT>>) -> Res {
         match self.find(r, name) { Some(m) => self.invoke(&m, r, a, b), None => self.core_call(r, name, a, b) }
     }
-    pub fn core_call(&self, r: &Value, name: Id, a: &[Value], b: Option<&Rc<ProcT>>) -> Res {
+    #[inline(always)] pub fn core_call(&self, r: &Value, name: Id, a: &[Value], b: Option<&Rc<ProcT>>) -> Res { from_raw(self.core_call_raw(r, name, a, b)) }
+    #[inline(never)] fn core_call_raw(&self, r: &Value, name: Id, a: &[Value], b: Option<&Rc<ProcT>>) -> Raw { to_raw(self.core_call_body(r, name, a, b)) }
+    #[inline(always)] fn core_call_body(&self, r: &Value, name: Id, a: &[Value], b: Option<&Rc<ProcT>>) -> Res {
         match self.builtin(r, name, a, b)? {
             Some(v) => Ok(v),
             None => {
@@ -161,14 +163,16 @@ impl Interp {
         if again { *m.frame.borrow_mut() = Some(f.clone()); }
         f
     }
-    #[inline] fn run_code(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: Rc<Env>, fr: Rc<Frame>) -> Res {
+    #[inline(always)] fn run_code(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: Rc<Env>, fr: Rc<Frame>) -> Res { from_raw(self.run_code_raw(m, c, r, env, fr)) }
+    #[inline(never)] fn run_code_raw(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: Rc<Env>, fr: Rc<Frame>) -> Raw { to_raw(self.run_code_body(m, c, r, env, fr)) }
+    #[inline(always)] fn run_code_body(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: Rc<Env>, fr: Rc<Frame>) -> Res {
                 if self.depth.get() > 200_000 { return self.err("StandardError", "stack level too deep"); }
                 self.depth.set(self.depth.get() + 1);
                 let p2 = if m.name.0 == s::part2 { Some(self.part2.replace(true)) } else { None };
                 let res = self.eval(&c.body, &env, &fr);
                 if let Some(o) = p2 { self.part2.set(o); }
                 self.depth.set(self.depth.get() - 1);
-                let Err(e) = res else { return res };
+                let e = match res { Ok(v) => return Ok(v), Err(e) => e };
                 if let Ctrl::Raise(Obj(o)) = &*e { if c.body.line < SYSTEM { self.trace(o, Value::string(match r { Class(k) => format!("{}.{}", k.name.str(), m.name.str()), _ if m.cref.id == 0 => m.name.str().to_string(), _ => format!("{}#{}", m.cref.name.str(), m.name.str()) })); } }
                 end_return(Err(e), fr.id)
     }
@@ -254,7 +258,9 @@ impl Interp {
     #[inline] pub fn call_item(&self, p: &Rc<ProcT>, a: Value, b: Option<Value>) -> Res {
         match b { None => self.call1(p, a), Some(b) => if p.takes_two() { self.call(p, &[a, b]) } else if let PBody::Native(_) = p.body { self.call(p, &[a, b]) } else { self.call1(p, Value::arr(vec![a, b])) } }
     }
-    pub fn call(&self, p: &Rc<ProcT>, a: &[Value]) -> Res {
+    #[inline(always)] pub fn call(&self, p: &Rc<ProcT>, a: &[Value]) -> Res { from_raw(self.call_raw(p, a)) }
+    #[inline(never)] fn call_raw(&self, p: &Rc<ProcT>, a: &[Value]) -> Raw { to_raw(self.call_body(p, a)) }
+    #[inline(always)] fn call_body(&self, p: &Rc<ProcT>, a: &[Value]) -> Res {
         match &p.body {
             PBody::Native(f) => f(self, a),
             PBody::Sym(n) => { if a.is_empty() { return self.err("ArgumentError", "no receiver given"); } self.send(&a[0], *n, &a[1..], None) }
@@ -315,8 +321,9 @@ impl Interp {
             BlockArg::Pass(n) => match self.eval(n, env, fr)? { Nil => None, Proc(p) => Some(p), Sym(s) => Some(Rc::new(ProcT { body: PBody::Sym(s), env: None, frame: None, lambda: true, tag: 0, spare: RefCell::new(None) })), x => return self.err("TypeError", format!("{} cannot be used as a block", self.inspect(&x)?)) },
         })
     }
-    #[inline(never)]
-    fn eval_call(&self, c: &Call, line: u32, env: E, fr: F) -> Res {
+    #[inline(always)] fn eval_call(&self, c: &Call, line: u32, env: E, fr: F) -> Res { from_raw(self.eval_call_raw(c, line, env, fr)) }
+    #[inline(never)] fn eval_call_raw(&self, c: &Call, line: u32, env: E, fr: F) -> Raw { to_raw(self.eval_call_body(c, line, env, fr)) }
+    #[inline(always)] fn eval_call_body(&self, c: &Call, line: u32, env: E, fr: F) -> Res {
         let v = match &c.recv { None => Some(&fr.self_), Some(n) => Self::local(n, env) };
         if let Some(v) = v { if let Some(v) = self.attr(v, c) { return Ok(v); } }
         if let (Some(rn), true) = (&c.recv, c.args.is_empty()) { if let Some(v) = self.shortcut(c, rn, env, fr)? { return Ok(v); } }
@@ -401,7 +408,9 @@ impl Interp {
         if let Obj(_) = a { if let Some(m) = self.find(a, Sym2(s::op_eq)) { return Ok(self.invoke(&m, a, std::slice::from_ref(b), None)?.truthy()); } }
         Ok(a == b)
     }
-    fn bin(&self, op: Op, l: Value, r: Value, site: &Site) -> Res {
+    #[inline(always)] fn bin(&self, op: Op, l: Value, r: Value, site: &Site) -> Res { from_raw(self.bin_raw(op, l, r, site)) }
+    #[inline(never)] fn bin_raw(&self, op: Op, l: Value, r: Value, site: &Site) -> Raw { to_raw(self.bin_body(op, l, r, site)) }
+    #[inline(always)] fn bin_body(&self, op: Op, l: Value, r: Value, site: &Site) -> Res {
         if !self.redef.get() {
             if let (Vec2(a), Vec2(b)) = (&l, &r) {
                 if let (Num::I(ax), Num::I(ay), Num::I(bx), Num::I(by)) = (a.x.get(), a.y.get(), b.x.get(), b.y.get()) {
@@ -422,7 +431,9 @@ impl Interp {
         if self.redef.get() || matches!(l, Obj(_)) { if let Some(m) = self.find_site(l, Sym2(s::op_eq), site) { return Ok(self.invoke(&m, l, std::slice::from_ref(r), None)?.truthy()); } }
         Ok(l == r)
     }
-    fn index(&self, r: &Value, i: Value, site: &Site) -> Res {
+    #[inline(always)] fn index(&self, r: &Value, i: Value, site: &Site) -> Res { from_raw(self.index_raw(r, i, site)) }
+    #[inline(never)] fn index_raw(&self, r: &Value, i: Value, site: &Site) -> Raw { to_raw(self.index_body(r, i, site)) }
+    #[inline(always)] fn index_body(&self, r: &Value, i: Value, site: &Site) -> Res {
         if !self.redef.get() {
             match (r, &i) {
                 (Arr(a), Int(n)) => { let a = a.borrow(); let j = if *n < 0 { *n + a.len() as i64 } else { *n }; return Ok(if j < 0 { Nil } else { a.get(j as usize).cloned().unwrap_or(Nil) }); }
@@ -461,7 +472,7 @@ impl Interp {
         if !self.redef.get() {
             match (r, &k) {
                 (Hash(h), _) => { h.put(k, v); return Ok(()); }
-                (Arr(x), Int(i)) if *i >= 0 && (*i as usize) < x.borrow().len() => { let _o = std::mem::replace(&mut x.borrow_mut()[*i as usize], v); return Ok(()); }
+                (Arr(x), Int(i)) if *i >= 0 && (*i as usize) < x.borrow().len() => { let mut x = x.borrow_mut(); let e = &mut x[*i as usize]; if e.plain() { e.assign(v); } else { let _o = std::mem::replace(e, v); drop(x); } return Ok(()); }
                 _ => {}
             }
         }
@@ -521,7 +532,9 @@ impl Interp {
     #[inline] fn opt(&self, n: &Option<Box<Node>>, env: E, fr: F) -> Res { match n { Some(n) => self.eval(n, env, fr), None => Ok(Nil) } }
 
     /// Hot nodes only, so the stack frame stays small; everything else is in `eval_more`.
-    pub fn eval(&self, n: &Node, env: E, fr: F) -> Res {
+    #[inline(always)] pub fn eval(&self, n: &Node, env: E, fr: F) -> Res { from_raw(self.eval_raw(n, env, fr)) }
+    #[inline(never)] fn eval_raw(&self, n: &Node, env: E, fr: F) -> Raw { to_raw(self.eval_body(n, env, fr)) }
+    #[inline(always)] fn eval_body(&self, n: &Node, env: E, fr: F) -> Res {
         match &n.k {
             N::LVar(0, i) => Ok(env.get(*i as usize)),
             N::Lit(v) => Ok(v.clone()),
@@ -592,7 +605,9 @@ impl Interp {
     }
     /// Reference to a local variable. Only valid until the next evaluation.
     #[inline(always)] pub fn local<'a>(n: &Node, env: E<'a>) -> Option<&'a Value> { match &n.k { N::LVar(0, i) => env.peek(*i as usize), N::LVar(d, i) => env.up(*d).peek(*i as usize), _ => None } }
-    #[inline(never)] fn eval_idx(&self, n: &Node, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
+    #[inline(always)] fn eval_idx(&self, n: &Node, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res { from_raw(self.eval_idx_raw(n, b, site, env, fr)) }
+    #[inline(never)] fn eval_idx_raw(&self, n: &Node, b: &(Node, Node), site: &Site, env: E, fr: F) -> Raw { to_raw(self.eval_idx_body(n, b, site, env, fr)) }
+    #[inline(always)] fn eval_idx_body(&self, n: &Node, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
         if !self.redef.get() {
             // list[1] and hash[key] on a local variable, without touching the reference count
             if let Some(Arr(a)) = Self::local(&b.0, env) { if let Some(i) = self.calc(&b.1, env, fr) { let a = a.borrow(); let j = if i < 0 { i + a.len() as i64 } else { i }; return Ok(if j < 0 { Nil } else { a.get(j as usize).cloned().unwrap_or(Nil) }); } }
@@ -690,7 +705,9 @@ impl Interp {
         }
         Ok(self.eval(n, env, fr)?.truthy())
     }
-    #[inline(never)] fn eval_minmax(&self, n: &Node, max: bool, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
+    #[inline(always)] fn eval_minmax(&self, n: &Node, max: bool, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res { from_raw(self.eval_minmax_raw(n, max, b, site, env, fr)) }
+    #[inline(never)] fn eval_minmax_raw(&self, n: &Node, max: bool, b: &(Node, Node), site: &Site, env: E, fr: F) -> Raw { to_raw(self.eval_minmax_body(n, max, b, site, env, fr)) }
+    #[inline(always)] fn eval_minmax_body(&self, n: &Node, max: bool, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
         let name = Sym2(if max { s::max } else { s::min });
         if let Some(m) = self.find_site(&self.empty, name, site) { let l = Value::arr(vec![self.eval(&b.0, env, fr)?, self.eval(&b.1, env, fr)?]); return self.invoke(&m, &l, &[], None); }
         if let (Some(x), Some(y)) = (Self::peek(&b.0, env), Self::peek(&b.1, env)) { return Ok(Int(if max { x.max(y) } else { x.min(y) })); }
@@ -708,7 +725,9 @@ impl Interp {
         let new = match new { Some(v) => v, None => { self.mark(n); self.bin(kind, old, r, &Site::default())? } };
         e.set(i, new.clone()); Ok(Some(new))
     }
-    #[inline(never)] fn eval_bin(&self, n: &Node, op: Op, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
+    #[inline(always)] fn eval_bin(&self, n: &Node, op: Op, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res { from_raw(self.eval_bin_raw(n, op, b, site, env, fr)) }
+    #[inline(never)] fn eval_bin_raw(&self, n: &Node, op: Op, b: &(Node, Node), site: &Site, env: E, fr: F) -> Raw { to_raw(self.eval_bin_body(n, op, b, site, env, fr)) }
+    #[inline(always)] fn eval_bin_body(&self, n: &Node, op: Op, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
         if let Some((x, y)) = self.ints(b, site, env, fr) { if let Some(v) = Self::int_op(op, x, y) { return Ok(v); } }
         if let (N::Str(_, v), Op::Eq | Op::Ne, false) = (&b.1.k, op, self.redef.get()) {
             let hit = |l: &Value| -> Option<bool> { match l { Obj(_) | Z3(_) => None, l => Some((l == v) == (op == Op::Eq)) } };
@@ -722,7 +741,9 @@ impl Interp {
         self.mark(n);
         self.bin(op, l, r, site)
     }
-    #[inline(never)] fn eval_more(&self, n: &Node, env: E, fr: F) -> Res {
+    #[inline(always)] fn eval_more(&self, n: &Node, env: E, fr: F) -> Res { from_raw(self.eval_more_raw(n, env, fr)) }
+    #[inline(never)] fn eval_more_raw(&self, n: &Node, env: E, fr: F) -> Raw { to_raw(self.eval_more_body(n, env, fr)) }
+    #[inline(always)] fn eval_more_body(&self, n: &Node, env: E, fr: F) -> Res {
         match &n.k {
             N::Placeholder => Ok(Nil), N::SelfV => Ok(fr.self_.clone()),
             N::Str(x, _) => Ok(Value::str(x)),

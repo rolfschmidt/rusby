@@ -10,6 +10,8 @@ const PRELUDE: &str = include_str!("prelude.rsb");
 const USAGE: &str = "usage: rusby FILE            run a script, the ending .rsb is optional\n       rusby DIR             run all scripts of a folder, `rusby .` for the current one\n       rusby -e CODE         run code from the command line\n       rusby check FILE...   only check the syntax\n       rusby convert FILE    print a Ruby/RSpec solution with `test` lines\n       rusby doc [NAME]      explain a built-in function with its return value\n       rusby update          pull the latest version and rebuild";
 
 fn main() {
+    const _: () = assert!(std::mem::size_of::<value::Value>() == 16 && std::mem::size_of::<value::Res>() == 16 && std::mem::size_of::<Option<value::Value>>() == 16);
+    debug_assert!(matches!(unsafe { std::mem::transmute::<[u64; 2], value::Value>([0, 0]) }, value::Value::Nil));
     // deep recursion is common in puzzles, so the interpreter gets its own big stack
     let h = std::thread::Builder::new().stack_size(if cfg!(windows) { 1 << 30 } else { 4 << 30 }).spawn(run).unwrap();
     std::process::exit(h.join().unwrap_or(101));

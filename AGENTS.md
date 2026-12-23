@@ -62,6 +62,11 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - A method without blocks reuses its call frame, arguments go straight into its variables.
 - `shortest_path` copies the path only for a `skip_on` that reads `path` or `seen`.
 
+Two things keep the processor from waiting, do not undo them:
+
+- The kind of a `Value` takes 8 bytes (`repr(u64)`), so a value is written and read in the same whole words.
+- The inner functions return a `Raw` in registers (`eval_raw`, `call_raw`, ...). The functions without `_raw` only wrap them.
+
 Measure with `perf` before adding another one.
 
 ## Checks

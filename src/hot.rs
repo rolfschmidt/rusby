@@ -61,8 +61,9 @@ fn pure_(n: &Node) -> bool { match &n.k { N::LVar(..) | N::Lit(_) | N::Str(..) |
 
 impl Interp {
     /// A call without a block and with at most one argument, whose name is in `is_hot`.
-    #[inline(never)]
-    pub fn hot_call(&self, c: &Call, line: u32, env: &Rc<Env>, fr: &Rc<Frame>) -> Res {
+    #[inline(always)] pub fn hot_call(&self, c: &Call, line: u32, env: &Rc<Env>, fr: &Rc<Frame>) -> Res { from_raw(self.hot_call_raw(c, line, env, fr)) }
+    #[inline(never)] fn hot_call_raw(&self, c: &Call, line: u32, env: &Rc<Env>, fr: &Rc<Frame>) -> Raw { to_raw(self.hot_call_body(c, line, env, fr)) }
+    #[inline(always)] fn hot_call_body(&self, c: &Call, line: u32, env: &Rc<Env>, fr: &Rc<Frame>) -> Res {
         let rn = c.recv.as_ref().unwrap(); let an = c.args.first();
         // a variable is only looked at, that saves the reference count
         let own; let by_ref = Self::local(rn, env).is_some() && an.map_or(true, pure_);

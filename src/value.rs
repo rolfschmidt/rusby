@@ -61,6 +61,9 @@ impl StrT {
 impl Clone for Value {
     #[inline(always)] fn clone(&self) -> Value { match self { Nil => Nil, Int(i) => Int(*i), Bool(b) => Bool(*b), Float(f) => Float(*f), Sym(s) => Sym(*s), _ => self.share() } }
 }
+/// The kind takes 8 bytes, so a value is always copied as whole words. With a smaller one the processor has to wait at every
+/// copy, because the pieces that were written and the pieces that are read do not match.
+#[repr(u64)]
 pub enum Value {
     Nil, Bool(bool), Int(i64), Float(f64), Sym(Id), Str(Rc<StrT>), Arr(Rc<RefCell<crate::list::List>>), Hash(Rc<HashObj>), Set(Rc<HashObj>),
     Vec2(Rc<Vec2T>), Range(Rc<(Value, Value, bool)>), Proc(Rc<ProcT>), Regex(Rc<RegexT>), Obj(Rc<ObjT>), Class(Rc<ClassT>), Heap(Rc<HeapObj>),
@@ -106,7 +109,7 @@ impl Env {
         let e = Rc::new(Env { ptr: Cell::new(std::ptr::null_mut()), len: n, few: UnsafeCell::new([const { std::mem::MaybeUninit::uninit() }; ENV_FEW]), many: UnsafeCell::new(vec![]), parent });
         // the values never move, because an Env only lives inside of its Rc
         unsafe {
-            if n <= ENV_FEW { let p = e.few.get() as *mut Value; for i in 0..n { p.add(i).write(Nil); } e.ptr.set(p); } else { let v = &mut *e.many.get(); *v = vec![Nil; n]; e.ptr.set(v.as_mut_ptr()); }
+            if n <= ENV_FEW { let p = e.few.get() as *mut Value; /* `Nil` is kind 0. Volatile keeps the compiler from using slow wide instructions for a handful of words. */ for i in 0..n { (p.add(i) as *mut u64).write_volatile(0); } e.ptr.set(p); } else { let v = &mut *e.many.get(); *v = vec![Nil; n]; e.ptr.set(v.as_mut_ptr()); }
         }
         e
     }
@@ -114,7 +117,7 @@ impl Env {
     // which also counts them, so they are always inside.
     #[inline(always)] pub fn get(&self, i: usize) -> Value { debug_assert!(i < self.len); unsafe { (*self.ptr.get().add(i)).clone() } }
     #[inline(always)] pub fn peek(&self, i: usize) -> Option<&Value> { debug_assert!(i < self.len); unsafe { Some(&*self.ptr.get().add(i)) } }
-    #[inline(always)] pub fn set(&self, i: usize, v: Value) { debug_assert!(i < self.len); unsafe { std::mem::replace(&mut *self.ptr.get().add(i), v) }.discard(); }
+    #[inline(always)] pub fn set(&self, i: usize, v: Value) { debug_assert!(i < self.len); unsafe { (*self.ptr.get().add(i)).assign(v) } }
     /// Variables of the block `d` levels further out.
     #[inline(always)] pub fn up(&self, d: u16) -> &Env { let mut e = self; for _ in 0..d { e = e.parent.as_ref().unwrap(); } e }
     /// All variables back to nil, for the next round of a block.
@@ -136,6 +139,11 @@ impl ProcT {
 pub enum Ctrl { Next(Value), Break(u32, Value), Return(u32, Value), Raise(Value), LoopBreak(Value), LoopNext, Redo, Retry, Throw(Box<(Value, Value)>), Stop }
 /// The error side is boxed, so results stay as small as a value.
 pub type Res<T = Value> = Result<T, Box<Ctrl>>;
+/// A result as two words. Functions return them in registers, a `Res` would go through the memory. The words may contain unused
+/// bytes, hence `MaybeUninit`. Both have the same size, `main` checks that.
+pub type Raw = (std::mem::MaybeUninit<u64>, std::mem::MaybeUninit<u64>);
+#[inline(always)] pub fn to_raw(r: Res) -> Raw { unsafe { std::mem::transmute(r) } }
+#[inline(always)] pub fn from_raw(r: Raw) -> Res { unsafe { std::mem::transmute(r) } }
 /// Ends a `return` that belongs to this method or lambda.
 #[inline(always)] pub fn end_return(r: Res, id: u32) -> Res { match r { Err(e) if matches!(&*e, Ctrl::Return(i, _) if *i == id) => { let Ctrl::Return(_, v) = *e else { unreachable!() }; Ok(v) } x => x } }
 /// Ends a `break` out of this block.
@@ -265,11 +273,15 @@ impl HashObj {
 }
 
 impl Value {
-    #[inline(never)] fn share(&self) -> Value {
+    #[inline(always)] fn share(&self) -> Value { unsafe { std::mem::transmute(self.share_raw()) } }
+    #[inline(never)] fn share_raw(&self) -> Raw { unsafe { std::mem::transmute(self.share_body()) } }
+    #[inline(always)] fn share_body(&self) -> Value {
         match self { Str(x) => Str(x.clone()), Arr(x) => Arr(x.clone()), Hash(x) => Hash(x.clone()), Set(x) => Set(x.clone()), Vec2(x) => Vec2(x.clone()), Range(x) => Range(x.clone()), Proc(x) => Proc(x.clone()), Regex(x) => Regex(x.clone()), Obj(x) => Obj(x.clone()), Class(x) => Class(x.clone()), Heap(x) => Heap(x.clone()), Enum(x) => Enum(x.clone()), Match(x) => Match(x.clone()), Z3(x) => Z3(x.clone()), Big(x) => Big(x.clone()), Dec(x) => Dec(x.clone()), _ => Nil }
     }
     pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().clone() } else { String::new() } }
     #[inline(always)] pub fn plain(&self) -> bool { matches!(self, Nil | Int(_) | Bool(_) | Float(_) | Sym(_)) }
+    /// `*self = v`, but the old value is only read if it has to be dropped.
+    #[inline(always)] pub fn assign(&mut self, v: Value) { if self.plain() { unsafe { std::ptr::write(self, v) } } else { drop(std::mem::replace(self, v)) } }
     /// Drops without a call for plain values.
     #[inline(always)] pub fn discard(self) { if self.plain() { std::mem::forget(self) } else { drop(self) } }
     /// String that can be shared because nobody may change it.
