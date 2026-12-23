@@ -27,7 +27,7 @@ pub fn parse_with(src: &str, hi: u32, vars: &[(String, u16, u16)]) -> Result<Par
     for v in vars { p.local(&v.0); }
     let r = p.stmts(&[]).and_then(|b| if p.is(&T::Eof) { Ok(b) } else { p.unexpected() });
     match r {
-        Ok(body) if p.errors.is_empty() => { let sc = p.scopes.pop().unwrap(); Ok(Parsed { code: Code { params: Params::default(), body, nslots: sc.vars.len(), zsuper: false, leaf: false, pure: 0, jit: Default::default() }, names: p.names }) }
+        Ok(body) if p.errors.is_empty() => { let sc = p.scopes.pop().unwrap(); Ok(Parsed { code: Code { params: Params::default(), body, nslots: sc.vars.len(), zsuper: false, leaf: false, pure: 0, jit: Default::default(), rest: Default::default() }, names: p.names }) }
         r => { if let Err(e) = r { if !e.msg.is_empty() { p.errors.push(e); } } Err(p.errors) }
     }
 }
@@ -416,7 +416,7 @@ impl Parser {
         }
         if sc.zsuper && sc.block { if let Some(o) = self.scopes.last_mut() { o.zsuper = true; } }
         let pure = Code::kind(&body);
-        Ok(Rc::new(Code { jit: Default::default(), pure, params, body, nslots: sc.vars.len(), zsuper: sc.zsuper, leaf: !sc.blocks }))
+        Ok(Rc::new(Code { jit: Default::default(), rest: Default::default(), pure, params, body, nslots: sc.vars.len(), zsuper: sc.zsuper, leaf: !sc.blocks }))
     }
     fn params(&mut self, end: &str) -> R<Params> {
         let mut ps = Params::default();

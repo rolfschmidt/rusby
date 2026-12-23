@@ -62,7 +62,8 @@ pub struct Code { pub params: Params, pub body: Node, pub nslots: usize, pub zsu
     /// The body only calculates: 1 with an integer as result, 2 with true or false. `Interp::calc` can do it without a call.
     pub pure: u8,
     /// Machine code, for a wanted and an unwanted result
-    pub jit: [crate::jit::Unit; 2] }
+    pub jit: [crate::jit::Unit; 2], /// Machine code for the rest of an iterator whose block this is
+    pub rest: crate::jit::Rest }
 impl Code {
     pub fn kind(body: &Node) -> u8 { if is_int(body) { 1 } else if is_bool(body) { 2 } else { 0 } }
 }

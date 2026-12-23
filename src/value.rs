@@ -146,6 +146,7 @@ impl ProcT {
 }
 
 pub enum Ctrl { Next(Value), Break(u32, Value), Return(u32, Value), Raise(Value), LoopBreak(Value), LoopNext, Redo, Retry, Throw(Box<(Value, Value)>), Stop }
+impl Ctrl { pub fn is_stop(&self) -> bool { matches!(self, Ctrl::Raise(Obj(o)) if &*o.class.name.str() == "StopIteration") } }
 /// The error side is boxed, so results stay as small as a value.
 pub type Res<T = Value> = Result<T, Box<Ctrl>>;
 /// A result as two words. Functions return them in registers, a `Res` would go through the memory. The words may contain unused

@@ -229,3 +229,68 @@ class Array
 end
 400.times { out = [1, 2, 3].each_pair_sum }
 p out
+# iterators that are only started once and get fast in the middle
+def once(n)
+  r = []
+  s = 0
+  r << n.times { |i| next if i % 3 == 0; s += i }
+  r << n.times { s += 1 }
+  r << (5..n).each { |i| break i * 2 if i == 900 }
+  r << (5..n).each_with_index { |x, i| s += x - i }.size
+  r << (1..n).count { |x| x % 7 == 0 } << (1..n).any? { |x| x == 700 } << (1..n).all? { |x| x < 700 } << (1..n).none? { |x| x > n } << (1..n).any? { |x| next false if x < n; x > n }
+  l = (1..n).to_a
+  l.each { |x| l.pop if x % 2 == 0 }
+  r << l.size
+  l.each_with_index { |x, i| l << x if i < 400 && l.size < 700; s += i }
+  r << l.size << s
+  k = 0
+  r << loop { k += 1; next if k < 600; break k if k > 650 }
+  e = (1..500).to_a.each
+  t = 0
+  loop { t += e.next }
+  r << t
+  f = []
+  n.times { |i| y = i; f << -> { y += 1 } if i % 300 == 0; z = 5 if i == 700; f << z if i > 698 && i < 702 }
+  r << f.map { |g| g.respond_to?(:call) ? [g.call, g.call] : g }
+  loop { n.times { |i| return r << i if i == 777 } }
+end
+p once(1000)
+def hand(n, &b) = [n.times(&b), (1..n).each(&b), loop(&b)]
+p hand(900) { |i| break [:out, i] if i == 850 }
+def rescued(n)
+  n.times { |i| raise ArgumentError, "at #{i}" if i == 640 }
+rescue ArgumentError => e
+  begin
+    loop { n += 1; raise 'far' if n > 2000 }
+  rescue => f
+    [e.message, f.message, n]
+  end
+end
+p rescued(1000)
+tries = 0
+1000.times { |i| tries += 1; redo if i == 800 && tries < 900 }
+p tries
+def nested(n)
+  c = 0
+  n.times { |i| (i..i + 3).each { |j| next if j.odd?; loop { c += j; break } }; loop do c += 1; break if c.even?; break if i > 5 end }
+  c
+end
+p nested(1000)
+class Own
+  def loop(&b) = [1, 2].each(&b)
+  def run = loop { |x| @s = (@s || 0) + 1 }
+end
+o = Own.new
+400.times { o.run }
+p o.run
+mixed = (1..600).to_a + ['x', nil, 2.5]
+sizes = Hash.new(0)
+mixed.each { |x| sizes[x.class.to_s] += 1 }
+p sizes
+def late(n)
+  s = 0
+  n.times { |i| s += twist(i); self.class.send(:define_method, :twist) { |x| 1 } if i == 500 }
+  s
+end
+def twist(x) = x
+p late(1000)

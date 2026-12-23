@@ -894,7 +894,13 @@ impl Interp {
             s::puts => { if a.is_empty() { self.write("\n"); } for x in a { if let Arr(l) = x { let l = l.borrow().to_vec(); if l.is_empty() { self.write("\n"); } for y in &l { self.kernel(n, std::slice::from_ref(y), None, fr)?; } } else { let mut t = self.to_s(x)?; if !t.ends_with('\n') { t.push('\n'); } self.write(&t); } } Nil }
             s::print => { for x in a { self.write(&self.to_s(x)?); } Nil } s::p | s::pp => { for x in a { self.write(&(self.inspect(x)? + "\n")); } match a.len() { 0 => Nil, 1 => a[0].clone(), _ => Value::arr(a.to_vec()) } }
             s::raise => { let e = match a.get(0) { None => self.exc("RuntimeError", "unhandled exception".into()), Some(Class(_)) => { let e = self.send(&a[0], Sym2(s::new), &a[1..], None)?; if let Obj(o) = &e { o.set(intern("line"), Int(self.line.get() as i64)); } e } Some(Obj(o)) if o.class.is_a(k::EXC as u32) => a[0].clone(), Some(x) => self.exc("RuntimeError", self.to_s(x)?) }; return Err(Box::new(Ctrl::Raise(e))); }
-            s::loop_ => { let b = self.need(b)?; loop { match self.run_block(b, &[]) { Err(e) if matches!(&*e, Ctrl::Raise(Obj(o)) if &*o.class.name.str() == "StopIteration") => break, x => { x?; } } } Nil }
+            s::loop_ => {
+                let b = self.need(b)?; let mut at = if b.lambda { i64::MAX } else if let PBody::Code(c) = &b.body { self.hand_over(c, n, false) } else { i64::MAX };
+                loop {
+                    let r = if at <= 0 { at = i64::MAX; let PBody::Code(c) = &b.body else { unreachable!() }; match self.rest(b, c, n, false, &Nil, [0; 3]) { Some(r) => r.map(|_| ()), None => self.run_block(b, &[]) } } else { at -= 1; self.run_block(b, &[]) };
+                    match r { Err(e) if e.is_stop() => break, x => { x?; } }
+                } Nil
+            }
             s::lambda => Proc(self.to_lambda(self.need(b)?)), s::proc => Proc(self.need(b)?.clone()), s::block_given_q => Bool(fr.block.is_some()),
             s::rand | s::srand => match a.get(0) { None => Float((self.rand() >> 10) as f64 / (1u64 << 53) as f64), Some(Int(i)) if *i > 0 => Int((self.rand() % *i as u64) as i64), Some(Range(q)) => match (&q.0, &q.1) { (Int(x), Int(y)) => Int(x + (self.rand() % (y - x + 1) as u64) as i64), (x, y) => { let (x, y) = (Num::of(x).unwrap_or(Num::I(0)).f(), Num::of(y).unwrap_or(Num::I(1)).f()); Float(x + (y - x) * ((self.rand() >> 10) as f64 / (1u64 << 53) as f64)) } }, _ => Int(0) },
             s::format | s::sprintf => Value::string(self.format(&self.strg(a.get(0))?, &a[1..])?), s::printf => { let t = self.format(&self.strg(a.get(0))?, &a[1..])?; self.write(&t); Nil }

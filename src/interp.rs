@@ -28,6 +28,8 @@ pub struct Interp {
     pub sources: RefCell<Vec<(String, String)>>, pub names: RefCell<std::collections::HashSet<String>>, exact: Cell<bool>, pub empty: Value,
     /// Code of `eval` texts, together with the place that called it
     evals: RefCell<FxMap<(usize, String), Rc<Code>>>,
+    /// Receiver, position, end and start of an iterator for `jit::Rest`
+    rest: Cell<[u64; 5]>,
 }
 
 fn new_class(id: u32, name: Id, sup: Option<Rc<ClassT>>, module: bool, outer: Option<Rc<ClassT>>) -> Rc<ClassT> {
@@ -42,7 +44,7 @@ type F<'a> = &'a Rc<Frame>;
 pub fn one(l: &[Node]) -> bool { l.len() == 1 && !matches!(l[0].k, N::Splat(_) | N::Kwargs(_) | N::DSplat(_)) }
 
 impl Interp {
-    pub const REDEF: usize = std::mem::offset_of!(Interp, redef); pub const VER: usize = std::mem::offset_of!(Interp, ver);
+    pub const REDEF: usize = std::mem::offset_of!(Interp, redef); pub const VER: usize = std::mem::offset_of!(Interp, ver); pub const REST: usize = std::mem::offset_of!(Interp, rest);
     pub fn new(script: PathBuf) -> Interp {
         let mut core: Vec<Rc<ClassT>> = vec![];
         for (i, (n, s)) in CORE.iter().enumerate() {
@@ -57,7 +59,7 @@ impl Interp {
         kc("Z3", "Solver", Class(new_class(901, intern("Z3::Solver"), None, false, None))); kc("Z3", "Optimize", Class(new_class(902, intern("Z3::Optimize"), None, false, None)));
         let main = Obj(Rc::new(ObjT { class: core[0].clone(), iv: Default::default() }));
         Interp { ver: Cell::new(1), ids: Cell::new(1000), line: Cell::new(0), core, globals: Default::default(), redef: Cell::new(false), jit: Cell::new(crate::jit::limit()), mcache: Default::default(), last: RefCell::new(Nil), script: script.clone(), test_input: Cell::new(false), part2: Cell::new(false),
-            stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script), sources: Default::default(), names: Default::default(), exact: Cell::new(false), empty: Value::arr(vec![]), evals: Default::default() }
+            stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script), sources: Default::default(), names: Default::default(), exact: Cell::new(false), empty: Value::arr(vec![]), evals: Default::default(), rest: Default::default() }
     }
     pub fn id(&self) -> u32 { let i = self.ids.get() + 1; self.ids.set(i); i }
     pub fn bump(&self) { self.ver.set(self.ver.get() + 1); self.mcache.borrow_mut().clear(); }
@@ -339,8 +341,13 @@ impl Interp {
         let one = c.params.plain == Some(1); if n.0 == s::each_with_index && c.params.plain != Some(2) || p.lambda && !one { return Ok(None); }
         let mut env = p.spare.borrow_mut().take().unwrap_or_else(|| Env::new(c.nslots, p.env.clone()));
         let mut i = from; let mut out = vec![]; let mut t = if n.0 == s::sum { Int(0) } else { Nil }; let mut hits = 0;
+        let list = matches!(r, Arr(_)); let mut at = if p.lambda { i64::MAX } else { self.hand_over(c, n, list) };
         let r = loop {
             if i >= to { break Ok(None); }
+            if i - from >= at {
+                at = i64::MAX; let left = if let Arr(l) = r { l.borrow().len() as i64 - i } else { to - i };
+                if left > 200 || i == from || self.jit.get() == 1 { if let Some(x) = self.rest(p, c, n, list, r, [i, to, from]) { match x { Err(e) => break Err(e), Ok(v) => match (n.0, v) { (s::count, Int(k)) => { hits += k; break Ok(None); } (s::any_q | s::all_q | s::none_q, v) => break Ok(Some(v)), _ => break Ok(None) } } } }
+            }
             let x = if let Arr(l) = r { match l.borrow().get(i as usize) { Some(x) => x.clone(), None => break Ok(None) } } else { Int(i) };
             macro_rules! go { ($e:expr) => { match $e { Ok(v) => v, Err(e) => break Err(e) } } }
             match n.0 {
@@ -364,6 +371,19 @@ impl Interp {
         Ok(Some(match r? { Some(v) => v, None => match n.0 {
             s::each | s::times | s::each_with_index => recv.clone(), s::map | s::collect | s::filter_map | s::select | s::filter | s::reject => Value::arr(out), s::sum => t, s::any_q => Bool(false), s::all_q | s::none_q => Bool(true), s::count => Int(hits), _ => Nil,
         } }))
+    }
+
+    /// After how many rounds machine code takes over an iterator: at once if there is some.
+    #[inline] pub fn hand_over(&self, c: &Code, n: Id, list: bool) -> i64 {
+        if !matches!(n.0, s::each | s::times | s::each_with_index | s::any_q | s::all_q | s::none_q | s::count | s::loop_) || self.jit.get() == u32::MAX { return i64::MAX; }
+        if c.rest.ready(self, n, list) { 0 } else { self.jit.get() as i64 }
+    }
+    /// The rest of an iterator as machine code. None if there is no such code.
+    #[inline(never)] pub fn rest(&self, p: &Rc<ProcT>, c: &Rc<Code>, n: Id, list: bool, recv: &Value, at: [i64; 3]) -> Option<Res> {
+        let fr = p.frame.as_ref()?; let f = c.rest.get(self, c, n, list, &fr.self_)?;
+        let w = unsafe { *(recv as *const Value as *const [std::mem::MaybeUninit<u64>; 2]) }; let w = unsafe { [w[0].assume_init(), if let Nil = recv { 0 } else { w[1].assume_init() }] };
+        self.rest.set([w[0], w[1], at[0] as u64, at[1] as u64, at[2] as u64]);
+        Some(match crate::jit::res(f(self, p.env.as_ref()?, fr)) { Err(e) => Err(match *e { Ctrl::Break(0, v) => Box::new(Ctrl::Break(p.tag, v)), x => Box::new(x) }), v => v })
     }
 
     // ---- constants
