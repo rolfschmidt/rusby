@@ -40,6 +40,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | `src/value.rs` | Values, symbols, ordered hash |
 | `src/regex.rs`, `src/z3.rs`, `src/parallel.rs`, `src/intloop.rs`, `src/bigint.rs`, `src/decimal.rs`, `src/json.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, Z3, forked workers, integer loops, big integers, BigDecimal, JSON, puzzle input, RSpec converter, small-object allocator |
 | `src/errors.rs` | Error messages with source line, open block, call chain and suggestions |
+| `src/hot.rs` | Short way for frequent core methods |
 | `src/doc.rs` | `rusby doc`, shows the reference of the README, which is compiled into the binary |
 | `build.rs` | Turns every `s::name` in the sources into a symbol number. `_q` means `?`, `_x` means `!`, `op_add` means `+` |
 
@@ -49,6 +50,8 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - A `Heap` whose block looks like `f(a) < f(b)` calculates `f` once per entry.
 - String keys and vector keys are frozen, so they can be shared and strings remember their hash.
 - `exec` runs statements whose value nobody needs.
+- Frequent core methods with at most one argument have a short way in `src/hot.rs`. It only looks at receiver and argument, so no reference counts change. Everything else goes through `src/builtins.rs`.
+- Operators have short ways too, until a script defines one for a built-in type (`redef`).
 - `return x` and `next x` at the end of a body become plain values, guards like `next if a` become a branch (`tail` in the parser).
 - A method without blocks reuses its call frame, arguments go straight into its variables.
 - `shortest_path` copies the path only for a `skip_on` that reads `path` or `seen`.

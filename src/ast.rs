@@ -7,11 +7,12 @@ pub struct Node { pub line: u32, pub k: N }
 
 /// Inline cache per call site: class and version for which `m` is valid.
 #[derive(Default)]
-pub struct Site { pub key: Cell<(u32, u32)>, pub m: RefCell<Option<Rc<Method>>> }
+pub struct Site { pub key: Cell<(u32, u32)>, /// no script method, the core has to do it
+    pub core: Cell<bool>, pub m: RefCell<Option<Rc<Method>>> }
 
 pub enum BlockArg { None, Code(Rc<Code>), Pass(Box<Node>) }
 
-pub struct Call { pub recv: Option<Node>, pub name: Id, pub args: Vec<Node>, pub simple: bool, pub blk: BlockArg, pub safe: bool, pub parens: bool, pub kwfast: bool, pub site: Site }
+pub struct Call { pub recv: Option<Node>, pub name: Id, pub args: Vec<Node>, pub simple: bool, pub blk: BlockArg, pub safe: bool, pub parens: bool, pub kwfast: bool, pub hot: bool, pub site: Site }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Op { Add, Sub, Mul, Div, Mod, Lt, Gt, Le, Ge, Eq, Ne, Shl, Shr, And, Or, Xor }

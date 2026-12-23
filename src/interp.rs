@@ -106,11 +106,13 @@ impl Interp {
     #[inline] pub fn key_of(&self, v: &Value) -> u32 { match v { Class(c) => c.id | SINGLETON, _ => self.class_of(v).id } }
     pub fn find(&self, v: &Value, name: Id) -> Option<Rc<Method>> { self.lookup(self.key_of(v), v, self.class_of(v), name) }
     #[inline]
+    pub fn core_only(&self, v: &Value, name: Id, site: &Site) -> bool { if site.key.get() == (self.key_of(v), self.ver.get()) { return site.core.get(); } self.find_site(v, name, site).is_none() }
+    #[inline]
     fn find_site(&self, v: &Value, name: Id, site: &Site) -> Option<Rc<Method>> {
         let key = (self.key_of(v), self.ver.get());
         if site.key.get() == key { return site.m.borrow().clone(); }
         let m = self.lookup(key.0, v, self.class_of(v), name);
-        site.key.set(key); *site.m.borrow_mut() = m.clone();
+        site.key.set(key); site.core.set(m.is_none()); *site.m.borrow_mut() = m.clone();
         m
     }
     /// Calls a method from native code.
@@ -247,9 +249,10 @@ impl Interp {
             PBody::Sym(n) => { if a.is_empty() { return self.err("ArgumentError", "no receiver given"); } self.send(&a[0], *n, &a[1..], None) }
             PBody::Code(c) => {
                 let spare = p.spare.borrow_mut().take();
-                let env = match spare { Some(e) => { e.reset(); e } None => Env::new(c.nslots, p.env.clone()) };
+                let plain = c.params.plain == Some(a.len());
+                let env = match spare { Some(e) => { e.reset_from(if plain { a.len() } else { 0 }); e } None => Env::new(c.nslots, p.env.clone()) };
                 let fr = p.frame.as_ref().unwrap();
-                if c.params.plain == Some(a.len()) { for (i, v) in a.iter().enumerate() { env.set(i, v.clone()); } } else if c.params.plain == Some(1) && !p.lambda { if let Some(v) = a.get(0) { env.set(0, v.clone()); } } else { self.bind(&c.params, &env, fr, a, p.lambda, None)?; }
+                if plain { for (i, v) in a.iter().enumerate() { env.set(i, v.clone()); } } else if c.params.plain == Some(1) && !p.lambda { if let Some(v) = a.get(0) { env.set(0, v.clone()); } } else { self.bind(&c.params, &env, fr, a, p.lambda, None)?; }
                 let r = loop {
                     let r = self.eval(&c.body, &env, fr);
                     let Err(e) = r else { break r };
@@ -307,7 +310,6 @@ impl Interp {
         let r;
         let recv: &Value = match &c.recv { None => &fr.self_, Some(n) => { r = self.eval(n, env, fr)?; &r } };
         if c.safe { if let Nil = recv { return Ok(Nil); } }
-        if let (Vec2(v), true) = (recv, c.args.is_empty()) { if !self.redef.get() { if c.name.0 == s::x { return Ok(v.x.get().v()); } if c.name.0 == s::y { return Ok(v.y.get().v()); } } }
         let b = self.block(&c.blk, env, fr)?;
         if line < SYSTEM { self.line.set(line); }
         let res = if c.simple {
@@ -324,6 +326,7 @@ impl Interp {
                 return end_break(r, b.as_ref());
             }
             if let Some(m) = found {
+                if let (MBody::Get(s), Obj(o), true) = (&m.body, recv, c.args.is_empty()) { return Ok(o.get(*s)); }
                 if let MBody::Code(code) = &m.body { if let (Some(l), false) = (&code.params.slots, code.zsuper) { if l.len() == c.args.len() {
                     let new = Env::new(code.nslots, None);
                     for (i, n) in l.iter().zip(&c.args) { new.set(*i as usize, self.eval(n, env, fr)?); }
@@ -375,7 +378,7 @@ impl Interp {
         Ok(Some(self.run_code(&m, code, recv, new, nf)))
     }
     #[inline]
-    fn dispatch(&self, c: &Call, recv: &Value, a: &[Value], b: Option<&Rc<ProcT>>, fr: F) -> Res {
+    pub fn dispatch(&self, c: &Call, recv: &Value, a: &[Value], b: Option<&Rc<ProcT>>, fr: F) -> Res {
         self.exact.set(false);
         if let Some(m) = self.find_site(recv, c.name, &c.site) { return self.invoke(&m, recv, a, b); }
         if c.recv.is_none() { if let Some(v) = self.kernel(c.name, a, b, fr)? { return Ok(v); } if let Class(_) = recv {} else if !c.parens && a.is_empty() && b.is_none() { if let Some(v) = self.builtin(recv, c.name, a, b)? { return Ok(v); } return if let Some(m) = self.find(recv, intern("method_missing")) { self.invoke(&m, recv, &[Sym(c.name)], None) } else { self.unknown("NameError", format!("undefined variable or method '{}'", c.name.str()), c.name, recv) }; } }
@@ -503,7 +506,7 @@ impl Interp {
             N::Next(v, false) => { let v = match v { Some(v) => self.eval(v, env, fr)?, None => Nil }; Err(Box::new(Ctrl::Next(v))) },
             N::Return(v) => { let v = match v { Some(v) => self.eval(v, env, fr)?, None => Nil }; Err(Box::new(Ctrl::Return(fr.id, v))) },
             N::Bin(op, b, site) => { if let (Some(x), Some(y)) = (Self::peek(&b.0, env), Self::peek(&b.1, env)) { if let Some(v) = Self::int_op(*op, x, y) { return Ok(v); } } self.eval_bin(n, *op, b, site, env, fr) }
-            N::Call(c) => { let r = self.eval_call(c, n.line, env, fr); if r.is_err() { self.mark_err(n, &r); } r }
+            N::Call(c) => { let r = if c.hot { self.hot_call(c, n.line, env, fr) } else { self.eval_call(c, n.line, env, fr) }; if r.is_err() { self.mark_err(n, &r); } r }
             N::If(b) => if self.test(&b.0, env, fr)? { self.eval(&b.1, env, fr) } else { self.eval(&b.2, env, fr) },
             N::Seq(l) => { let (last, init) = l.split_last().unwrap(); for x in init { self.exec(x, env, fr)?; } self.eval(last, env, fr) }
             N::LAsgn(0, i, v) => { let v = self.eval(v, env, fr)?; env.set(*i as usize, v.clone()); Ok(v) }
@@ -545,7 +548,7 @@ impl Interp {
         Ok(())
     }
     /// Reference to a local variable. Only valid until the next evaluation.
-    #[inline(always)] fn local<'a>(n: &Node, env: E<'a>) -> Option<&'a Value> { match &n.k { N::LVar(0, i) => env.peek(*i as usize), N::LVar(1, i) => env.parent.as_ref().unwrap().peek(*i as usize), _ => None } }
+    #[inline(always)] pub fn local<'a>(n: &Node, env: E<'a>) -> Option<&'a Value> { match &n.k { N::LVar(0, i) => env.peek(*i as usize), N::LVar(1, i) => env.parent.as_ref().unwrap().peek(*i as usize), _ => None } }
     #[inline(never)] fn eval_idx(&self, n: &Node, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
         if !self.redef.get() {
             // list[1] and hash[key] on a local variable, without touching the reference count
@@ -734,7 +737,8 @@ impl Interp {
                     o.smethods.borrow_mut().insert(*name, mk(o));
                 } else {
                     let o = &fr.cref;
-                    if (o.id as usize) < self.core.len() && !name.str().starts_with(|c: char| c.is_alphabetic() || c == '_') { self.redef.set(true); }
+                    // only types whose operators have a short way, not classes like Time that are written in rusby
+                    if (o.id as usize) <= k::STRUCT && !name.str().starts_with(|c: char| c.is_alphabetic() || c == '_') { self.redef.set(true); }
                     o.methods.borrow_mut().insert(*name, mk(o));
                     if o.id == k::VEC as u32 && (name.0 == s::x || name.0 == s::y) { self.redef.set(true); }
                 }

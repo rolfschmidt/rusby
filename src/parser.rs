@@ -380,7 +380,7 @@ impl Parser {
             unreachable!();
         }
         let simple = args.iter().all(|a| !matches!(a.k, N::Splat(_) | N::Kwargs(_)));
-        Ok(Node { line, k: N::Call(Box::new(Call { recv, name: sym, kwfast: kwfast(&args), args, simple, blk, safe, parens, site: Site::default() })) })
+        Ok(Node { line, k: N::Call(Box::new(Call { hot: hot(&recv, sym, &args, simple, safe, &blk), recv, name: sym, kwfast: kwfast(&args), args, simple, blk, safe, parens, site: Site::default() })) })
     }
     fn block_opt(&mut self) -> R<BlockArg> {
         if self.op("{") { self.adv(); return Ok(BlockArg::Code(self.block_body("}")?)); }
@@ -833,6 +833,10 @@ fn tail(n: Node, ret: bool, nxt: bool) -> Node {
     Node { line, k }
 }
 
+fn hot(recv: &Option<Node>, name: Id, args: &[Node], simple: bool, safe: bool, blk: &BlockArg) -> bool {
+    let sum = |r: &Node| matches!(&r.k, N::Idx(b, _) if matches!(b.1.k, N::Range(..)));
+    matches!(recv, Some(r) if !(sum(r) && matches!(name.0, s::size | s::length | s::sum))) && simple && !safe && matches!(blk, BlockArg::None) && crate::hot::is_hot(name, args.len())
+}
 /// Plain arguments followed by `name: value` pairs only.
 fn kwfast(a: &[Node]) -> bool {
     let Some((l, r)) = a.split_last() else { return false };
@@ -841,7 +845,7 @@ fn kwfast(a: &[Node]) -> bool {
 fn str_node(s: &str) -> N { N::Str(s.into(), Value::frozen(s)) }
 fn call(recv: Option<Node>, name: Id, args: Vec<Node>, blk: BlockArg, parens: bool) -> N {
     let simple = args.iter().all(|a| !matches!(a.k, N::Splat(_) | N::Kwargs(_)));
-    N::Call(Box::new(Call { recv, name, kwfast: kwfast(&args), args, simple, blk, safe: false, parens, site: Site::default() }))
+    N::Call(Box::new(Call { hot: hot(&recv, name, &args, simple, false, &blk), recv, name, kwfast: kwfast(&args), args, simple, blk, safe: false, parens, site: Site::default() }))
 }
 fn konst(scope: Option<Node>, n: &str) -> N { N::Const(scope.map(Box::new), intern(n), Cell::new(0), RefCell::new(Value::Nil)) }
 fn set_value(t: &mut Node, v: Node) {

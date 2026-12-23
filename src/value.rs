@@ -116,6 +116,7 @@ impl Env {
     #[inline(always)] pub fn peek(&self, i: usize) -> Option<&Value> { debug_assert!(i < self.len); unsafe { Some(&*self.ptr.get().add(i)) } }
     #[inline(always)] pub fn set(&self, i: usize, v: Value) { debug_assert!(i < self.len); unsafe { std::mem::replace(&mut *self.ptr.get().add(i), v) }.discard(); }
     /// All variables back to nil, for the next round of a block.
+    #[inline] pub fn reset_from(&self, n: usize) { for i in n..self.len { self.set(i, Nil); } }
     #[inline] pub fn reset(&self) { for i in 0..self.len { self.set(i, Nil); } }
 }
 impl Drop for Env { fn drop(&mut self) { if self.len <= ENV_FEW { for i in 0..self.len { unsafe { self.ptr.get().add(i).read() }.discard(); } } } }
@@ -194,6 +195,12 @@ impl OMap {
             if let Some((k, _)) = &self.e[h] { let p = if self.tab.is_empty() { 0 } else { self.find(k).unwrap().1 }; return Some(self.take(h, p)); }
         }
         None
+    }
+    /// Copy with other values. Hashes and positions stay valid, because the keys stay equal.
+    pub fn copy_with(&self, mut f: impl FnMut(&Value, &Value) -> (Value, Value)) -> OMap {
+        let e: Vec<_> = self.e.iter().flatten().map(|(k, v)| Some(f(k, v))).collect();
+        if self.live == self.e.len() { return OMap { e, tab: self.tab.clone(), live: self.live, head: 0 }; }
+        let mut m = OMap { live: e.len(), e, tab: vec![], head: 0 }; if m.e.len() > FEW { m.build(); } m
     }
     fn compact(&mut self) { self.e.retain(|x| x.is_some()); self.head = 0; self.tab.clear(); if self.e.len() > FEW { self.build(); } }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &(Value, Value)> { self.e.iter().flatten() }

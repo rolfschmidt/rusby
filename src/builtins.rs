@@ -165,21 +165,27 @@ impl Interp {
     }
     fn sort_keyed(&self, l: &mut Vec<(Value, Value)>) -> Res<()> { let mut e = None; l.sort_by(|x, y| { if e.is_some() { return Ordering::Equal; } self.cmp(&x.0, &y.0).unwrap_or_else(|x| { e = Some(x); Ordering::Equal }) }); match e { Some(e) => Err(e), None => Ok(()) } }
     /// Independent copy of everything, also of objects inside of objects (`ddup`, `Marshal`).
-    pub fn copy(&self, v: &Value, done: &mut Vec<(usize, Value)>) -> Value {
+    pub fn copy(&self, v: &Value, done: &mut FxMap<usize, Value>) -> Value {
         match v {
-            Arr(a) => { let l = a.borrow().clone(); Value::arr(l.iter().map(|x| self.copy(x, done)).collect()) }
-            Hash(h) | Set(h) => { let mut m = OMap::default(); let l: Vec<_> = h.m.borrow().iter().cloned().collect(); for (a, b) in &l { m.insert(self.copy(a, done), self.copy(b, done)); } let n = HashObj::new(m, h.grid); *n.def.borrow_mut() = h.def.borrow().clone(); *n.def_proc.borrow_mut() = h.def_proc.borrow().clone(); if let Set(_) = v { Set(Rc::new(n)) } else { Hash(Rc::new(n)) } }
+            v if v.plain() => v.clone(),
+            Arr(a) => { let a = a.borrow(); Value::arr(a.iter().map(|x| self.copy(x, done)).collect()) }
+            Hash(h) | Set(h) => {
+                // text and vector keys are locked, so both copies can use them
+                let m = h.m.borrow().copy_with(|k, x| (match k { Arr(_) | Obj(_) | Hash(_) | Set(_) => self.copy(k, done), k => k.clone() }, self.copy(x, done)));
+                let n = HashObj::new(m, h.grid); n.bounds.set(h.bounds.get()); *n.def.borrow_mut() = h.def.borrow().clone(); *n.def_proc.borrow_mut() = h.def_proc.borrow().clone();
+                if let Set(_) = v { Set(Rc::new(n)) } else { Hash(Rc::new(n)) }
+            }
             Obj(o) => {
-                let p = Rc::as_ptr(o) as usize; if let Some(d) = done.iter().find(|d| d.0 == p) { return d.1.clone(); }
-                let new = Rc::new(self::ObjT { class: o.class.clone(), iv: Default::default() }); done.push((p, Obj(new.clone())));
-                let l = o.iv.borrow().clone(); for (k, x) in &l { let x = self.copy(x, done); new.set(*k, x); }
+                let p = Rc::as_ptr(o) as usize; if let Some(d) = done.get(&p) { return d.clone(); }
+                let new = Rc::new(self::ObjT { class: o.class.clone(), iv: Default::default() }); done.insert(p, Obj(new.clone()));
+                let l: Vec<_> = o.iv.borrow().iter().map(|(k, x)| (*k, self.copy(x, done))).collect(); *new.iv.borrow_mut() = l;
                 Obj(new)
             }
             x => self.dup(x),
         }
     }
     pub fn deep_dup(&self, v: &Value) -> Value {
-        match v { Arr(a) => Value::arr(a.borrow().iter().map(|x| self.deep_dup(x)).collect()), Hash(h) => { let mut m = OMap::default(); for (a, b) in h.m.borrow().iter() { m.insert(a.clone(), self.deep_dup(b)); } let n = HashObj::new(m, h.grid); *n.def.borrow_mut() = h.def.borrow().clone(); *n.def_proc.borrow_mut() = h.def_proc.borrow().clone(); Hash(Rc::new(n)) } x => self.dup(x) }
+        match v { Arr(a) => Value::arr(a.borrow().iter().map(|x| self.deep_dup(x)).collect()), Hash(h) => { let m = h.m.borrow().copy_with(|a, b| (a.clone(), self.deep_dup(b))); let n = HashObj::new(m, h.grid); n.bounds.set(h.bounds.get()); *n.def.borrow_mut() = h.def.borrow().clone(); *n.def_proc.borrow_mut() = h.def_proc.borrow().clone(); Hash(Rc::new(n)) } x => self.dup(x) }
     }
     pub fn dup(&self, v: &Value) -> Value {
         match v {
@@ -852,7 +858,7 @@ impl Interp {
                 let Some(l) = p.get(0) else { return self.err("ArgumentError", "wrong number of arguments") };
                 let r = self.parallel_map(self.to_vec(l)?, n, b)?;
                 match mname.0 { s::each => l.clone(), s::flat_map => { let v = Value::arr(r); self.send(&v, Sym2(s::flatten), &[Int(1)], None)? } _ => Value::arr(r) }
-            } ("Marshal", s::load | s::dump) => if n.0 == s::load { self.copy(&a[0], &mut vec![]) } else { a[0].clone() },
+            } ("Marshal", s::load | s::dump) => if n.0 == s::load { self.copy(&a[0], &mut Default::default()) } else { a[0].clone() },
             ("File", s::read) => { let p = self.strg(a.get(0))?; match std::fs::read_to_string(&p) { Ok(t) => Value::string(t), Err(e) => return self.err("StandardError", format!("{p}: {e}")) } } ("File", s::exist_q) => Bool(std::path::Path::new(&self.strg(a.get(0))?).exists()), ("File", s::write) => { let p = self.strg(a.get(0))?; if let Err(e) = std::fs::write(&p, self.strg(a.get(1))?) { return self.err("StandardError", format!("{p}: {e}")); } Nil } ("File", s::readlines) => { let p = self.strg(a.get(0))?; match std::fs::read_to_string(&p) { Ok(t) => Value::arr(t.lines().map(Value::str).collect()), Err(e) => return self.err("StandardError", format!("{p}: {e}")) } }
             ("Process", s::clock_gettime) => Float(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()), ("Time", s::now | s::new) => { let o = self::ObjT { class: c.clone(), iv: Default::default() }; o.set(intern("epoch"), Float(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64())); Obj(Rc::new(o)) }
             ("BigDecimal", s::limit | s::mode) => Int(100),
@@ -887,7 +893,7 @@ impl Interp {
             s::while_stable => { let k = a.get(0).cloned().unwrap_or(Value::str("main")); self.stable.borrow_mut().insert(k.clone(), true); let b = self.need(b)?; while self.stable.borrow().get(&k) == Some(&true) { self.stable.borrow_mut().insert(k.clone(), false); self.call(b, &[])?; } Nil }
             s::stable | s::unstable => { self.stable.borrow_mut().insert(a.get(0).cloned().unwrap_or(Value::str("main")), n.0 == s::stable); Nil }
             s::cache => { let mut k = vec![Int(self.block_id(b))]; k.extend(a.iter().map(|x| self.deep_dup(x))); let k = Value::arr(k); if let Some(v) = self.cache.borrow().get(&k) { ok!(v.clone()); } let v = self.call(self.need(b)?, &[])?; self.cache.borrow_mut().insert(k, v.clone()); v } s::reset_cache => { self.cache.borrow_mut().clear(); Nil }
-            s::ddup => self.copy(&a[0], &mut vec![]), s::all_chars => Value::arr(('a'..='z').chain('A'..='Z').map(|c| Value::string(c.to_string())).collect()),
+            s::ddup => self.copy(&a[0], &mut Default::default()), s::all_chars => Value::arr(('a'..='z').chain('A'..='Z').map(|c| Value::string(c.to_string())).collect()),
             _ => return Ok(None),
         })
     }

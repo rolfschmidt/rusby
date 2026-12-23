@@ -1,0 +1,80 @@
+//! Short way for the core methods that scripts call all the time. They run no script code, so the receiver and the
+//! argument can stay where they are. Everything that is not handled here takes the general way in `builtins.rs`,
+//! which gives the same result.
+use crate::ast::*;
+use crate::errors::SYSTEM;
+use crate::interp::Interp;
+use crate::value::{Value::*, *};
+use std::rc::Rc;
+
+/// Is there a short way for this name? Asked once, while parsing.
+pub fn is_hot(n: Id, args: usize) -> bool {
+    match args {
+        0 => matches!(n.0, s::size | s::length | s::count | s::empty_q | s::present_q | s::blank_q | s::nil_q | s::first | s::last | s::second | s::x | s::y | s::even_q | s::odd_q | s::zero_q | s::positive_q | s::negative_q | s::abs | s::to_i | s::to_s | s::succ | s::pred
+            | s::floor | s::pop | s::sum | s::max | s::min | s::chars | s::keys | s::values | s::dup | s::clone | s::begin | s::end | s::left | s::right | s::up | s::down | s::ord),
+        1 => matches!(n.0, s::include_q | s::exclude_q | s::key_q | s::has_key_q | s::manhattan | s::push | s::add | s::delete | s::starts_with_q | s::start_with_q | s::ends_with_q | s::end_with_q | s::is_a_q | s::gcd | s::index),
+        _ => false,
+    }
+}
+fn blank(v: &Value) -> Option<bool> { Some(match v { Nil | Bool(false) => true, Str(s) => { let s = s.s.borrow(); s.is_empty() || s.as_bytes()[0] <= b' ' && s.trim().is_empty() || !s.is_ascii() && s.trim().is_empty() } Arr(a) => a.borrow().is_empty(), Hash(h) | Set(h) => h.m.borrow().len() == 0, Obj(_) | Heap(_) | Enum(_) | Z3(_) => return None, _ => false }) }
+fn len(v: &Value) -> Option<i64> { Some(match v { Arr(a) => a.borrow().len() as i64, Hash(h) | Set(h) => h.m.borrow().len() as i64, Str(s) if s.is_ascii() => s.s.borrow().len() as i64, _ => return None }) }
+/// Smallest or biggest entry of a list of plain integers.
+fn best(l: &[Value], max: bool) -> Option<Value> { let Int(mut b) = l.first()? else { return None }; for x in &l[1..] { let Int(x) = x else { return None }; b = if max { b.max(*x) } else { b.min(*x) }; } Some(Int(b)) }
+
+#[inline]
+fn hot0(i: &Interp, r: &Value, n: u32) -> Option<Value> {
+    Some(match n {
+        s::nil_q => match r { Obj(_) => return None, r => Bool(matches!(r, Nil)) }, s::present_q => Bool(!blank(r)?), s::blank_q => Bool(blank(r)?),
+        s::size | s::length => Int(len(r)?), s::count => match r { Str(_) => return None, r => Int(len(r)?) }, s::empty_q => match r { Str(t) => Bool(t.s.borrow().is_empty()), r => Bool(len(r)? == 0) },
+        _ => match r {
+            Vec2(v) => { let step = |dx: i64, dy: i64| match (v.x.get(), v.y.get()) { (Num::I(x), Num::I(y)) => Some(Value::vi(x.checked_add(dx)?, y.checked_add(dy)?)), _ => None }; match n { s::x => v.x.get().v(), s::y => v.y.get().v(), s::left => step(-1, 0)?, s::right => step(1, 0)?, s::up => step(0, -1)?, s::down => step(0, 1)?, s::dup | s::clone => Value::vec2(v.x.get(), v.y.get()), _ => return None } }
+            Int(x) => match n { s::even_q => Bool(x & 1 == 0), s::odd_q => Bool(x & 1 != 0), s::zero_q => Bool(*x == 0), s::positive_q => Bool(*x > 0), s::negative_q => Bool(*x < 0), s::abs => Int(x.checked_abs()?), s::to_i | s::floor | s::ord | s::dup | s::clone => Int(*x), s::succ => Int(x.checked_add(1)?), s::pred => Int(x.checked_sub(1)?), s::to_s => Value::string(x.to_string()), _ => return None },
+            Arr(l) => match n {
+                s::first => l.borrow().first().cloned().unwrap_or(Nil), s::last => l.borrow().last().cloned().unwrap_or(Nil), s::second => l.borrow().get(1).cloned().unwrap_or(Nil), s::pop => l.borrow_mut().pop().unwrap_or(Nil),
+                s::sum => Int(crate::interp::int_sum(&l.borrow())?), s::max | s::min => best(&l.borrow(), n == s::max)?, s::dup | s::clone => Value::arr(l.borrow().clone()), s::keys => Value::arr((0..l.borrow().len() as i64).map(Int).collect()), _ => return None,
+            },
+            Hash(h) => match n { s::keys => Value::arr(h.m.borrow().iter().map(|x| x.0.clone()).collect()), s::values => Value::arr(h.m.borrow().iter().map(|x| x.1.clone()).collect()), s::dup | s::clone => i.dup(r), _ => return None },
+            Set(_) if matches!(n, s::dup | s::clone) => i.dup(r),
+            Str(t) => match n { s::to_s => r.clone(), s::dup | s::clone => i.dup(r), s::to_i => Int(crate::builtins::to_i(&t.s.borrow(), 10)?), s::chars => Value::arr(t.s.borrow().chars().map(|c| { let mut b = [0; 4]; Value::str(c.encode_utf8(&mut b)) }).collect()), s::ord => Int(t.s.borrow().chars().next()? as i64), _ => return None },
+            Range(q) => match n { s::begin | s::first => q.0.clone(), s::end | s::last => q.1.clone(), _ => return None },
+            _ => return None,
+        },
+    })
+}
+#[inline]
+fn hot1(r: &Value, n: u32, a: &Value) -> Option<Value> {
+    Some(match r {
+        Hash(h) => match n { s::key_q | s::has_key_q | s::include_q => Bool(h.m.borrow().has(a)), s::exclude_q => Bool(!h.m.borrow().has(a)), s::delete => h.del(a).unwrap_or(Nil), _ => return None },
+        Set(h) => match n { s::include_q => Bool(h.m.borrow().has(a)), s::exclude_q => Bool(!h.m.borrow().has(a)), s::add => { h.put(a.clone(), Nil); r.clone() } s::delete => { h.del(a); r.clone() } _ => return None },
+        Arr(l) => match n {
+            _ if matches!(a, Obj(_)) && n != s::push => return None,
+            s::include_q | s::exclude_q => Bool(l.borrow().iter().any(|x| x == a) == (n == s::include_q)), s::push => { l.borrow_mut().push(a.clone()); r.clone() } s::index => l.borrow().iter().position(|x| x == a).map_or(Nil, |i| Int(i as i64)), _ => return None,
+        },
+        Vec2(v) => match (n, a) { (s::manhattan, Vec2(w)) => match (v.x.get(), v.y.get(), w.x.get(), w.y.get()) { (Num::I(x), Num::I(y), Num::I(p), Num::I(q)) => Int(x.checked_sub(p)?.checked_abs()?.checked_add(y.checked_sub(q)?.checked_abs()?)?), _ => return None }, _ => return None },
+        Str(t) => { let Str(p) = a else { return None }; if Rc::ptr_eq(t, p) { return None; } let (t, p) = (t.s.borrow(), p.s.borrow()); match n { s::include_q => Bool(t.contains(&**p)), s::exclude_q => Bool(!t.contains(&**p)), s::start_with_q | s::starts_with_q => Bool(t.starts_with(&**p)), s::end_with_q | s::ends_with_q => Bool(t.ends_with(&**p)), _ => return None } }
+        _ => return None,
+    })
+}
+
+/// Reading it cannot change a variable.
+fn pure_(n: &Node) -> bool { match &n.k { N::LVar(..) | N::Lit(_) | N::Str(..) | N::IVar(_) | N::Nil | N::True | N::False | N::SelfV => true, N::Bin(_, b, _) => pure_(&b.0) && pure_(&b.1), N::Idx(b, _) => pure_(&b.0) && pure_(&b.1), _ => false } }
+
+impl Interp {
+    /// A call without a block and with at most one argument, whose name is in `is_hot`.
+    #[inline(never)]
+    pub fn hot_call(&self, c: &Call, line: u32, env: &Rc<Env>, fr: &Rc<Frame>) -> Res {
+        let rn = c.recv.as_ref().unwrap(); let an = c.args.first();
+        // a variable is only looked at, that saves the reference count
+        let own; let by_ref = Self::local(rn, env).is_some() && an.map_or(true, pure_);
+        let recv: &Value = if by_ref { Self::local(rn, env).unwrap() } else { own = self.eval(rn, env, fr)?; &own };
+        let Some(an) = an else {
+            if self.core_only(recv, c.name, &c.site) { if let Some(v) = hot0(self, recv, c.name.0) { return Ok(v); } }
+            let recv = recv.clone(); if line < SYSTEM { self.line.set(line); }
+            return self.dispatch(c, &recv, &[], None, fr);
+        };
+        let t; let arg: &Value = match &an.k { N::Lit(v) => v, N::Str(_, v) if !matches!(c.name.0, s::push | s::add) => v, _ => match Self::local(an, env) { Some(v) => v, None => { t = self.eval(an, env, fr)?; &t } } };
+        if self.core_only(recv, c.name, &c.site) { if let Some(v) = hot1(recv, c.name.0, arg) { return Ok(v); } }
+        let (recv, arg) = (recv.clone(), if let N::Str(x, _) = &an.k { Value::str(x) } else { arg.clone() }); if line < SYSTEM { self.line.set(line); }
+        self.dispatch(c, &recv, &[arg], None, fr)
+    }
+}
