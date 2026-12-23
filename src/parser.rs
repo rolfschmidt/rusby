@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-struct Scope { vars: Vec<(String, bool)>, block: bool, explicit: bool, nump: usize, it: bool, zsuper: bool }
+struct Scope { vars: Vec<(String, bool)>, block: bool, explicit: bool, nump: usize, it: bool, zsuper: bool, blocks: bool }
 
 pub struct Parser { toks: Vec<Tok>, p: usize, scopes: Vec<Scope>, no_do: bool, loops: Vec<bool>, stmt_start: usize, src: Rc<Vec<char>>, hi: u32, names: HashSet<String>,
     /// Blocks that wait for their `end`, as word and token
@@ -24,13 +24,13 @@ pub fn parse(src: &str, hi: u32) -> Result<Parsed, Vec<Box<Oops>>> {
     p.push(false, true);
     let r = p.stmts(&[]).and_then(|b| if p.is(&T::Eof) { Ok(b) } else { p.unexpected() });
     match r {
-        Ok(body) if p.errors.is_empty() => { let sc = p.scopes.pop().unwrap(); Ok(Parsed { code: Code { params: Params::default(), body, nslots: sc.vars.len(), zsuper: false }, names: p.names }) }
+        Ok(body) if p.errors.is_empty() => { let sc = p.scopes.pop().unwrap(); Ok(Parsed { code: Code { params: Params::default(), body, nslots: sc.vars.len(), zsuper: false, leaf: false }, names: p.names }) }
         r => { if let Err(e) = r { if !e.msg.is_empty() { p.errors.push(e); } } Err(p.errors) }
     }
 }
 
 impl Parser {
-    fn push(&mut self, block: bool, explicit: bool) { self.scopes.push(Scope { vars: vec![], block, explicit, nump: 0, it: false, zsuper: false }); }
+    fn push(&mut self, block: bool, explicit: bool) { if block { if let Some(s) = self.scopes.last_mut() { s.blocks = true; } } self.scopes.push(Scope { vars: vec![], block, explicit, nump: 0, it: false, zsuper: false, blocks: false }); }
     fn t(&self) -> &T { &self.toks[self.p].t }
     fn tk(&self, o: usize) -> &Tok { &self.toks[(self.p + o).min(self.toks.len() - 1)] }
     fn is(&self, t: &T) -> bool { self.t() == t }
@@ -372,6 +372,10 @@ impl Parser {
             args = a; blk = b; parens = true;
         } else { args = vec![]; blk = BlockArg::None; parens = false; }
         let blk = if let BlockArg::None = blk { self.block_opt()? } else { blk };
+        if matches!(name, "max" | "min") && args.is_empty() && !safe && matches!(blk, BlockArg::None) && matches!(&recv, Some(Node { k: N::Array(l), .. }) if l.len() == 2 && !l.iter().any(|x| matches!(x.k, N::Splat(_) | N::Kwargs(_)))) {
+            if let Some(Node { k: N::Array(mut l), .. }) = recv { let b = l.pop().unwrap(); let a = l.pop().unwrap(); return Ok(Node { line, k: N::MinMax(name == "max", Box::new((a, b)), Site::default()) }); }
+            unreachable!();
+        }
         let simple = args.iter().all(|a| !matches!(a.k, N::Splat(_) | N::Kwargs(_)));
         Ok(Node { line, k: N::Call(Box::new(Call { recv, name: sym, kwfast: kwfast(&args), args, simple, blk, safe, parens, site: Site::default() })) })
     }
@@ -388,6 +392,7 @@ impl Parser {
         let mut params = Params::default();
         if self.acc("|") { self.scopes.last_mut().unwrap().explicit = true; params = self.params("|")?; self.exp("|")?; } else if self.acc("||") { self.scopes.last_mut().unwrap().explicit = true; }
         let c = self.finish_code(params, end)?;
+        let c = with_tail(c, false, true);
         self.no_do = nd; self.loops.pop();
         Ok(c)
     }
@@ -407,7 +412,7 @@ impl Parser {
             params.slots = params.req.iter().map(slot).chain(params.opt.iter().map(|o| Some(o.0))).chain(params.post.iter().map(slot)).collect();
         }
         if sc.zsuper && sc.block { if let Some(o) = self.scopes.last_mut() { o.zsuper = true; } }
-        Ok(Rc::new(Code { params, body, nslots: sc.vars.len(), zsuper: sc.zsuper }))
+        Ok(Rc::new(Code { params, body, nslots: sc.vars.len(), zsuper: sc.zsuper, leaf: !sc.blocks }))
     }
     fn params(&mut self, end: &str) -> R<Params> {
         let mut ps = Params::default();
@@ -586,6 +591,7 @@ impl Parser {
                 self.loops.push(false);
                 let end = if self.acc("{") { "}" } else { self.open.push(("do", self.toks[self.p].clone())); self.expk("do")?; "end" };
                 let c = self.finish_code(ps, end)?;
+                let c = with_tail(c, true, true);
                 self.no_do = nd; self.loops.pop();
                 mk(N::Lambda(c))
             }
@@ -781,8 +787,36 @@ impl Parser {
             Rc::new(c)
         } else { self.finish_code(ps, "end")? };
         self.loops.pop();
-        Ok(Node { line, k: N::Def(single, sym, c) })
+        Ok(Node { line, k: N::Def(single, sym, with_tail(c, true, false)) })
     }
+}
+
+fn with_tail(c: Rc<Code>, ret: bool, nxt: bool) -> Rc<Code> { match Rc::try_unwrap(c) { Ok(mut c) => { let b = std::mem::replace(&mut c.body, Node { line: 0, k: N::Nil }); c.body = tail(b, ret, nxt); Rc::new(c) } Err(c) => c } }
+
+/// Turns `return x` and `next x` at the end of a body into plain values, and guards like `next if a` into a branch.
+/// The result is the same, but nothing has to leave the body early.
+fn tail(n: Node, ret: bool, nxt: bool) -> Node {
+    let line = n.line;
+    let jump = |n: &Node| match &n.k { N::Return(_) => ret, N::Next(_, false) => nxt, N::Seq(l) => matches!(l.last(), Some(Node { k: N::Return(_), .. }) if ret) || matches!(l.last(), Some(Node { k: N::Next(_, false), .. }) if nxt), _ => false };
+    let k = match n.k {
+        N::Return(v) if ret => return v.map_or(Node { line, k: N::Nil }, |v| *v),
+        N::Next(v, false) if nxt => return v.map_or(Node { line, k: N::Nil }, |v| *v),
+        N::If(b) => { let (c, x, y) = *b; N::If(Box::new((c, tail(x, ret, nxt), tail(y, ret, nxt)))) }
+        N::Seq(mut l) => {
+            let guard = l.iter().take(l.len() - 1).position(|s| matches!(&s.k, N::If(b) if jump(&b.1) && matches!(b.2.k, N::Nil) || jump(&b.2) && matches!(b.1.k, N::Nil)));
+            if let Some(i) = guard {
+                let rest = l.split_off(i + 1); let g = l.pop().unwrap(); let gl = g.line;
+                let rest = tail(Node { line: rest[0].line, k: N::Seq(rest) }, ret, nxt);
+                let N::If(b) = g.k else { unreachable!() }; let (c, x, y) = *b;
+                let (x, y) = if jump(&x) { (tail(x, ret, nxt), rest) } else { (rest, tail(y, ret, nxt)) };
+                l.push(Node { line: gl, k: N::If(Box::new((c, x, y))) });
+            } else { let x = l.pop().unwrap(); l.push(tail(x, ret, nxt)); }
+            if l.len() == 1 { return l.pop().unwrap(); }
+            N::Seq(l)
+        }
+        k => k,
+    };
+    Node { line, k }
 }
 
 /// Plain arguments followed by `name: value` pairs only.

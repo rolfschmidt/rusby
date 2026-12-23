@@ -81,7 +81,7 @@ impl ObjT {
 }
 
 pub enum MBody { Code(Rc<Code>), Get(Id), Set(Id), Core(Id), Proc(Rc<ProcT>) }
-pub struct Method { pub name: Id, pub body: MBody, pub owner: u32, pub cref: Rc<ClassT> }
+pub struct Method { pub name: Id, pub body: MBody, pub owner: u32, pub cref: Rc<ClassT>, pub frame: RefCell<Option<Rc<Frame>>> }
 
 pub struct ClassT {
     pub id: u32, pub name: Id, pub sup: Option<Rc<ClassT>>, pub module: bool, pub outer: Option<Rc<ClassT>>,
@@ -91,18 +91,31 @@ pub struct ClassT {
 }
 impl ClassT {
     pub fn is_a(&self, id: u32) -> bool { self.id == id || self.incs.borrow().iter().any(|i| i.is_a(id)) || self.sup.as_ref().map_or(false, |s| s.is_a(id)) }
+    pub fn has_field(&self, n: Id) -> bool { self.fields.borrow().as_ref().map_or(false, |f| f.contains(&n)) || self.sup.as_ref().map_or(false, |s| s.has_field(n)) }
     pub fn struct_fields(&self) -> Option<Vec<Id>> { self.fields.borrow().clone().or_else(|| self.sup.as_ref().and_then(|s| s.struct_fields())) }
 }
 
-pub struct Env { pub vars: UnsafeCell<Vec<Value>>, pub parent: Option<Rc<Env>> }
+/// Local variables of a method or block. A few fit right into the structure, that saves a second allocation per call.
+pub struct Env { ptr: Cell<*mut Value>, len: usize, few: UnsafeCell<[std::mem::MaybeUninit<Value>; ENV_FEW]>, many: UnsafeCell<Vec<Value>>, pub parent: Option<Rc<Env>> }
+const ENV_FEW: usize = 6;
 impl Env {
-    pub fn new(n: usize, parent: Option<Rc<Env>>) -> Rc<Env> { Rc::new(Env { vars: UnsafeCell::new(vec![Nil; n]), parent }) }
-    // The interpreter is single threaded and no reference into `vars` outlives these calls. Slots come from the parser,
-    // which also counts them, so they are always inside of `vars`.
-    #[inline(always)] pub fn get(&self, i: usize) -> Value { unsafe { let v = &*self.vars.get(); debug_assert!(i < v.len()); v.get_unchecked(i).clone() } }
-    #[inline(always)] pub fn peek(&self, i: usize) -> Option<&Value> { unsafe { let v = &*self.vars.get(); debug_assert!(i < v.len()); Some(v.get_unchecked(i)) } }
-    #[inline(always)] pub fn set(&self, i: usize, v: Value) { unsafe { let s = &mut *self.vars.get(); debug_assert!(i < s.len()); std::mem::replace(s.get_unchecked_mut(i), v) }.discard(); }
+    pub fn new(n: usize, parent: Option<Rc<Env>>) -> Rc<Env> {
+        let e = Rc::new(Env { ptr: Cell::new(std::ptr::null_mut()), len: n, few: UnsafeCell::new([const { std::mem::MaybeUninit::uninit() }; ENV_FEW]), many: UnsafeCell::new(vec![]), parent });
+        // the values never move, because an Env only lives inside of its Rc
+        unsafe {
+            if n <= ENV_FEW { let p = e.few.get() as *mut Value; for i in 0..n { p.add(i).write(Nil); } e.ptr.set(p); } else { let v = &mut *e.many.get(); *v = vec![Nil; n]; e.ptr.set(v.as_mut_ptr()); }
+        }
+        e
+    }
+    // The interpreter is single threaded and no reference to a variable outlives these calls. Slots come from the parser,
+    // which also counts them, so they are always inside.
+    #[inline(always)] pub fn get(&self, i: usize) -> Value { debug_assert!(i < self.len); unsafe { (*self.ptr.get().add(i)).clone() } }
+    #[inline(always)] pub fn peek(&self, i: usize) -> Option<&Value> { debug_assert!(i < self.len); unsafe { Some(&*self.ptr.get().add(i)) } }
+    #[inline(always)] pub fn set(&self, i: usize, v: Value) { debug_assert!(i < self.len); unsafe { std::mem::replace(&mut *self.ptr.get().add(i), v) }.discard(); }
+    /// All variables back to nil, for the next round of a block.
+    #[inline] pub fn reset(&self) { for i in 0..self.len { self.set(i, Nil); } }
 }
+impl Drop for Env { fn drop(&mut self) { if self.len <= ENV_FEW { for i in 0..self.len { unsafe { self.ptr.get().add(i).read() }.discard(); } } } }
 pub struct Frame { pub self_: Value, pub cref: Rc<ClassT>, pub block: Option<Rc<ProcT>>, pub id: u32, pub meth: Option<Rc<Method>>, pub args: Vec<Value>, pub public_def: bool }
 
 pub type Native = Box<dyn Fn(&Interp, &[Value]) -> Res>;
@@ -115,39 +128,86 @@ impl ProcT {
 }
 
 pub enum Ctrl { Next(Value), Break(u32, Value), Return(u32, Value), Raise(Value), LoopBreak(Value), LoopNext, Redo, Retry, Throw(Box<(Value, Value)>), Stop }
-pub type Res<T = Value> = Result<T, Ctrl>;
+/// The error side is boxed, so results stay as small as a value.
+pub type Res<T = Value> = Result<T, Box<Ctrl>>;
+/// Ends a `return` that belongs to this method or lambda.
+#[inline(always)] pub fn end_return(r: Res, id: u32) -> Res { match r { Err(e) if matches!(&*e, Ctrl::Return(i, _) if *i == id) => { let Ctrl::Return(_, v) = *e else { unreachable!() }; Ok(v) } x => x } }
+/// Ends a `break` out of this block.
+#[inline(always)] pub fn end_break(r: Res, b: Option<&Rc<ProcT>>) -> Res { match (r, b) { (Err(e), Some(b)) if matches!(&*e, Ctrl::Break(t, _) if *t == b.tag && *t != 0) => { let Ctrl::Break(_, v) = *e else { unreachable!() }; Ok(v) } (x, _) => x } }
 
-/// Insertion-ordered map with tombstones.
+/// Insertion-ordered map with tombstones. Up to `FEW` entries are searched directly, more get a hash table that only
+/// holds hash and position, so copying a map never calculates a hash again.
 #[derive(Default)]
-pub struct OMap { pub e: Vec<Option<(Value, Value)>>, pub idx: FxMap<Value, u32>, pub head: usize }
+pub struct OMap { pub e: Vec<Option<(Value, Value)>>, tab: Vec<(u32, u32)>, live: usize, head: usize }
+const FEW: usize = 8;
+fn hash_of(k: &Value) -> u32 { let mut f = Fx::default(); k.hash(&mut f); let h = f.finish(); (h ^ (h >> 32)) as u32 }
 impl OMap {
-    pub fn len(&self) -> usize { self.idx.len() }
-    #[inline] pub fn get(&self, k: &Value) -> Option<&Value> { self.idx.get(k).map(|i| &self.e[*i as usize].as_ref().unwrap().1) }
-    pub fn has(&self, k: &Value) -> bool { self.idx.contains_key(k) }
+    #[inline(always)] pub fn len(&self) -> usize { self.live }
+    /// Position in `e`, and in the table if there is one.
+    #[inline] fn find(&self, k: &Value) -> Option<(usize, usize)> {
+        if self.tab.is_empty() { return self.e.iter().position(|x| matches!(x, Some(x) if same_key(&x.0, k))).map(|i| (i, 0)); }
+        let h = hash_of(k); let m = self.tab.len() - 1; let mut p = h as usize & m;
+        loop {
+            let (th, ti) = self.tab[p];
+            if ti == 0 { return None; }
+            if th == h { let i = ti as usize - 1; if let Some(x) = &self.e[i] { if same_key(&x.0, k) { return Some((i, p)); } } }
+            p = (p + 1) & m;
+        }
+    }
+    #[inline] pub fn get(&self, k: &Value) -> Option<&Value> { self.find(k).map(|(i, _)| &self.e[i].as_ref().unwrap().1) }
+    pub fn has(&self, k: &Value) -> bool { self.find(k).is_some() }
     pub fn insert(&mut self, k: Value, v: Value) -> bool {
-        if let Some(i) = self.idx.get(&k) { self.e[*i as usize].as_mut().unwrap().1 = v; return false; }
-        if self.e.len() > 64 && self.e.len() > self.idx.len() * 2 { self.compact(); }
+        if let Some((i, _)) = self.find(&k) { self.e[i].as_mut().unwrap().1 = v; return false; }
+        if self.e.len() > 64 && self.e.len() > self.live * 2 { self.compact(); }
         let k = own_key(k);
-        self.idx.insert(k.clone(), self.e.len() as u32);
-        self.e.push(Some((k, v)));
+        if self.tab.is_empty() { if self.e.len() >= FEW { self.e.push(Some((k, v))); self.live += 1; self.build(); return true; } }
+        else { if (self.e.len() + 1) * 4 > self.tab.len() * 3 { self.build(); } let h = hash_of(&k); let at = self.e.len() as u32 + 1; self.link(h, at); }
+        self.e.push(Some((k, v))); self.live += 1;
         true
     }
-    pub fn remove(&mut self, k: &Value) -> Option<Value> {
-        let i = self.idx.remove(k)? as usize;
-        self.e[i].take().map(|x| x.1)
+    fn link(&mut self, h: u32, at: u32) { let m = self.tab.len() - 1; let mut p = h as usize & m; while self.tab[p].1 != 0 { p = (p + 1) & m; } self.tab[p] = (h, at); }
+    /// New table with room for twice the entries. Known hashes are taken over.
+    fn build(&mut self) {
+        let old = std::mem::take(&mut self.tab);
+        self.tab = vec![(0, 0); ((self.e.len() + 1) * 2).next_power_of_two().max(32)];
+        let mut known = vec![None; if old.is_empty() { 0 } else { self.e.len() }];
+        for (h, i) in old { if i != 0 { known[i as usize - 1] = Some(h); } }
+        for i in 0..self.e.len() { let Some(x) = &self.e[i] else { continue }; let h = known.get(i).copied().flatten().unwrap_or_else(|| hash_of(&x.0)); self.link(h, i as u32 + 1); }
+    }
+    pub fn remove(&mut self, k: &Value) -> Option<Value> { let (i, p) = self.find(k)?; Some(self.take(i, p).1) }
+    fn take(&mut self, i: usize, p: usize) -> (Value, Value) {
+        self.live -= 1;
+        if !self.tab.is_empty() {
+            // close the gap, so a search never stops too early
+            let m = self.tab.len() - 1; let mut gap = p; let mut q = (p + 1) & m;
+            while self.tab[q].1 != 0 { let home = self.tab[q].0 as usize & m; if (q.wrapping_sub(home) & m) >= (q.wrapping_sub(gap) & m) { self.tab[gap] = self.tab[q]; gap = q; } q = (q + 1) & m; }
+            self.tab[gap] = (0, 0);
+        }
+        self.e[i].take().unwrap()
     }
     pub fn shift(&mut self) -> Option<(Value, Value)> {
-        while self.head < self.e.len() { let h = self.head; self.head += 1; if let Some((k, v)) = self.e[h].take() { self.idx.remove(&k); return Some((k, v)); } }
+        while self.head < self.e.len() {
+            let h = self.head; self.head += 1;
+            if let Some((k, _)) = &self.e[h] { let p = if self.tab.is_empty() { 0 } else { self.find(k).unwrap().1 }; return Some(self.take(h, p)); }
+        }
         None
     }
-    fn compact(&mut self) {
-        self.e.retain(|x| x.is_some()); self.head = 0;
-        for (i, x) in self.e.iter().enumerate() { *self.idx.get_mut(&x.as_ref().unwrap().0).unwrap() = i as u32; }
-    }
+    fn compact(&mut self) { self.e.retain(|x| x.is_some()); self.head = 0; self.tab.clear(); if self.e.len() > FEW { self.build(); } }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &(Value, Value)> { self.e.iter().flatten() }
     pub fn clear(&mut self) { *self = OMap::default(); }
 }
-impl Clone for OMap { fn clone(&self) -> Self { let e: Vec<_> = self.e.iter().filter(|x| x.is_some()).cloned().collect(); let mut idx = FxMap::with_capacity_and_hasher(e.len(), Default::default()); for (i, x) in e.iter().enumerate() { idx.insert(x.as_ref().unwrap().0.clone(), i as u32); } OMap { e, idx, head: 0 } } }
+/// Keys are equal like in `eql?`, the common kinds first.
+#[inline(always)] fn same_key(a: &Value, b: &Value) -> bool {
+    match (a, b) { (Int(x), Int(y)) => x == y, (Sym(x), Sym(y)) => x == y, (Str(x), Str(y)) => Rc::ptr_eq(x, y) || x.s.borrow().as_bytes() == y.s.borrow().as_bytes(), (Int(_), Sym(_) | Str(_) | Vec2(_)) | (Sym(_) | Str(_) | Vec2(_), Int(_)) => false, _ => a == b }
+}
+impl Clone for OMap {
+    fn clone(&self) -> Self {
+        if self.live == self.e.len() { return OMap { e: self.e.clone(), tab: self.tab.clone(), live: self.live, head: 0 }; }
+        let mut m = OMap { e: self.e.iter().filter(|x| x.is_some()).cloned().collect(), tab: vec![], live: self.live, head: 0 };
+        if m.e.len() > FEW { m.build(); }
+        m
+    }
+}
 
 /// Keys must not change afterwards: vectors and strings shared with someone else are copied.
 fn own_key(k: Value) -> Value {

@@ -26,7 +26,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Dependencies | No crates |
 | Documentation | Every helper has an entry with example and return value in the reference of the README. `rusby doc NAME` searches it, a test checks the examples |
 | Errors | Show the source line with a mark. A missing `end` names the open block, uncaught errors show the call chain, unknown names get a suggestion |
-| Benchmark | The 2026 days, compared with Ruby, in their own repository `advent-of-prompt`. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself |
+| Benchmark | The days in the repository `advent-of-prompt`, compared with the latest stable Ruby only. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself |
 
 ## Layout
 
@@ -48,6 +48,9 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - A `Heap` whose block looks like `f(a) < f(b)` calculates `f` once per entry.
 - String keys and vector keys are frozen, so they can be shared and strings remember their hash.
 - `exec` runs statements whose value nobody needs.
+- `return x` and `next x` at the end of a body become plain values, guards like `next if a` become a branch (`tail` in the parser).
+- A method without blocks reuses its call frame, arguments go straight into its variables.
+- `shortest_path` copies the path only for a `skip_on` that reads `path` or `seen`.
 
 Measure with `perf` before adding another one.
 

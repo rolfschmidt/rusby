@@ -25,6 +25,8 @@ pub enum N {
     CVar(Id), CVAsgn(Id, Box<Node>), Nth(usize),
     Const(Option<Box<Node>>, Id, Cell<u32>, RefCell<Value>), CAsgn(Id, Box<Node>),
     Call(Box<Call>), Bin(Op, Box<(Node, Node)>, Site), Idx(Box<(Node, Node)>, Site),
+    /// `[a, b].max` or `.min` without building the list
+    MinMax(bool, Box<(Node, Node)>, Site),
     Super(Option<Vec<Node>>, BlockArg), Yield(Vec<Node>),
     And(Box<(Node, Node)>), Or(Box<(Node, Node)>), Not(Box<Node>), Defined(Box<Node>),
     If(Box<(Node, Node, Node)>), While { cond: Box<Node>, body: Box<Node>, neg: bool, post: bool, fast: std::cell::OnceCell<Option<crate::intloop::IntLoop>> },
@@ -49,4 +51,6 @@ pub struct Params {
     /// Slots of all positional parameters in order, if there are no others and none is nested.
     pub slots: Option<Vec<u16>>,
 }
-pub struct Code { pub params: Params, pub body: Node, pub nslots: usize, pub zsuper: bool }
+pub struct Code { pub params: Params, pub body: Node, pub nslots: usize, pub zsuper: bool,
+    /// Contains no block and no lambda, so nobody can keep a reference to a running call.
+    pub leaf: bool }

@@ -16,10 +16,6 @@ class String
     result
   end
 
-  def halve
-    [self[0, self.size/2], self[self.size/2..-1]]
-  end
-
   def sequences(count: nil)
     s      = self.to_s
     n      = s.size
@@ -383,6 +379,9 @@ class Hash
     start_seen = Set.new
     start_seen << start.to_s
     queue << [start, [start.to_s], start_seen, data]
+    # copies are expensive, so only make them early if skip_on wants to see them
+    early = skip_on && (skip_on.uses?(:path) || skip_on.uses?(:seen))
+
     while queue.present? do
       queue_pos, path, seen, data = queue.pop
       if stop_on.present?
@@ -403,11 +402,13 @@ class Hash
       end
       steps(queue_pos, directions, with_dir: true).each do |pos, dir|
         next if seen.include?(pos.to_s)
-        pos_path = path.clone
-        pos_seen = seen.clone
+        pos_text = pos.to_s
+        pos_size = path.size + 1
         pos_data = data.deep_dup
-        pos_path << pos.to_s
-        pos_seen << pos.to_s
+        if early
+          pos_path = path.clone << pos_text
+          pos_seen = seen.clone << pos_text
+        end
         next if skip_on && skip_on.call(map: self, pos: pos, dir: dir, path: pos_path, seen: pos_seen, data: pos_data).present?
         if pos_data.key?(:cost)
           next if cost_min && cost_min < pos_data[:cost]
@@ -416,9 +417,11 @@ class Hash
           cost_seen[cs_key] = pos_data[:cost]
         else
           pos_dir_key = "#{pos}_#{dir}"
-          next if pos_dir_seen[pos_dir_key] && pos_dir_seen[pos_dir_key] <= pos_path.size
-          pos_dir_seen[pos_dir_key] = pos_path.size
+          next if pos_dir_seen[pos_dir_key] && pos_dir_seen[pos_dir_key] <= pos_size
+          pos_dir_seen[pos_dir_key] = pos_size
         end
+        pos_path ||= path.clone << pos_text
+        pos_seen ||= seen.clone << pos_text
         queue << [pos, pos_path, pos_seen, pos_data]
       end
     end
@@ -583,23 +586,6 @@ class Hash
     end
   end
 
-  def squares(rotate: false)
-    vecs = self.keys
-    found = []
-    vecs.combination(2).each do |a, b|
-      diff = b - a
-      next if diff.x.zero? && diff.y.zero?
-      next if !rotate && !(diff.x.zero? || diff.y.zero?)
-      [[-diff.y, diff.x].to_vec, [diff.y, -diff.x].to_vec].each do |perp|
-        c = b + perp
-        d = a + perp
-        if self.key?(c) && self.key?(d)
-          found << [a, b, c, d].sort_by { |v| [v.x, v.y] }
-        end
-      end
-    end
-    found.uniq
-  end
 end
 
 Vector3 = Struct.new(:x, :y, :z) do

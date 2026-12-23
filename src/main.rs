@@ -79,10 +79,10 @@ fn run() -> i32 {
     }
     let r = r.and_then(|_| i.run(&code, Some(&path), &main, &i.core[0]));
     let _ = i.out.borrow_mut().flush();
-    match r {
-        Ok(_) => 0,
-        Err(Ctrl::Stop) => 1,
-        Err(Ctrl::Raise(e)) => { eprint!("{}", i.report(&e)); 1 }
-        Err(_) => { eprintln!("{path}: break, next or return outside of a block or method"); 1 }
+    let Err(e) = r else { return 0 };
+    match *e {
+        Ctrl::Stop => 1,
+        Ctrl::Raise(e) => { eprint!("{}", i.report(&e)); 1 }
+        _ => { eprintln!("{path}: break, next or return outside of a block or method"); 1 }
     }
 }
