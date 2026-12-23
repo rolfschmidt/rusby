@@ -88,7 +88,7 @@ single part should be faster than in Ruby.
 
 ### State
 
-December 2026: 4.0 times as fast as Ruby 4.0.10 over all years, 2.0 times as fast as Ruby with YJIT before the JIT was added
+December 2026: 4.2 times as fast as Ruby 4.0.10 over all years, 2.0 times as fast as Ruby with YJIT before the JIT was added
 (not measured again since). `bench.sh` in `rusby-benchmark` prints the current numbers.
 
 ### Where Ruby is still faster
@@ -100,15 +100,15 @@ December 2026: 4.0 times as fast as Ruby 4.0.10 over all years, 2.0 times as fas
 | Call of a small method | 14 ns | 29 ns | 11-20 ns | 2022/15, 2022/19 |
 | Recursion (`fib`) | 10 ns | 17 ns | 1 ns | |
 | Z3 | | | | 2024/13, the time is spent in the library |
-| Parts of a few milliseconds | | | | loading and the first runs before the JIT starts |
+| 14 parts below 4 ms | | | | loading and the first runs before the JIT starts, the difference is mostly below 1 ms |
 
-Still over a minute, in Ruby too: 2018/11 part 2 (sums of many list slices).
+Over a minute in Ruby, just below it here: 2018/11 part 2 (sums of many list slices), 2023/22 part 2.
 
 ### Where the time goes
 
-Measured over all days with the JIT, most of it is no longer the interpreter: dropping values 7 %, search in hash tables 6 %
-plus hashing 2 % and comparing 3 %, machine code itself 5 %, the functions it calls (`h_hot`, `h_index`, `h_call`) 10 %,
-iterators and block calls 10 %. The rest is spread over many core functions.
+Over all days (`tools/profile.sh`): machine code 9 %, dropping values 8 %, hash tables with hashing and comparing 8 %, calls out of
+the machine code (`h_call`, `h_hot`, `h_bin`) 10 %. The rest is spread over many core functions, none of them above 4 %.
+2015/06 waits for the memory more than half of its time, its hash has a million text keys.
 
 ### What helped most
 
