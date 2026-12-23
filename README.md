@@ -42,6 +42,7 @@ rusby update
 | Command | What it does |
 | --- | --- |
 | `rusby day01.rsb` | Run a script |
+| `rusby 2026` | Run all scripts of a folder, `rusby .` for the current one. `day00.rsb` is skipped |
 | `rusby -e 'puts [1, 2].sum'` | Run code from the command line |
 | `rusby check *.rsb` | Only check the syntax |
 | `rusby convert day01_spec.rb > day01.rsb` | Turn an RSpec solution into a rusby script |

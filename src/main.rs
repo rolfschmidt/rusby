@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use value::{Ctrl, Value};
 
 const PRELUDE: &str = include_str!("prelude.rsb");
-const USAGE: &str = "usage: rusby FILE            run a script\n       rusby -e CODE         run code from the command line\n       rusby check FILE...   only check the syntax\n       rusby convert FILE    print a Ruby/RSpec solution with `test` lines\n       rusby update          pull the latest version and rebuild";
+const USAGE: &str = "usage: rusby FILE            run a script\n       rusby DIR             run all scripts of a folder, `rusby .` for the current one\n       rusby -e CODE         run code from the command line\n       rusby check FILE...   only check the syntax\n       rusby convert FILE    print a Ruby/RSpec solution with `test` lines\n       rusby update          pull the latest version and rebuild";
 
 fn main() {
     // deep recursion is common in puzzles, so the interpreter gets its own big stack
@@ -15,6 +15,26 @@ fn main() {
     std::process::exit(h.join().unwrap_or(101));
 }
 fn read(f: &str) -> Result<String, i32> { std::fs::read_to_string(f).map(|t| t.replace("\r\n", "\n")).map_err(|e| { eprintln!("{f}: {e}"); 2 }) }
+/// Runs several scripts or whole folders one after the other, each in its own process. A failure does not stop the rest.
+fn run_all(args: &[&str]) -> i32 {
+    let mut files: Vec<PathBuf> = vec![];
+    for a in args {
+        let p = PathBuf::from(a);
+        if !p.is_dir() { files.push(p); continue; }
+        let Ok(dir) = std::fs::read_dir(&p) else { eprintln!("{a}: cannot read folder"); return 2 };
+        // day00 is the template for new days, helper.rsb is loaded by every script anyway
+        let mut l: Vec<PathBuf> = dir.flatten().map(|e| e.path()).filter(|f| f.extension().map_or(false, |e| e == "rsb") && !matches!(f.file_stem().and_then(|s| s.to_str()), Some("day00" | "helper"))).collect();
+        l.sort();
+        files.extend(l);
+    }
+    if files.is_empty() { eprintln!("no .rsb files found"); return 2; }
+    let Ok(exe) = std::env::current_exe() else { eprintln!("cannot find the rusby binary"); return 2 };
+    let t = std::time::Instant::now();
+    let bad: Vec<String> = files.iter().filter(|f| !std::process::Command::new(&exe).arg(f).status().map_or(false, |s| s.success())).map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+    println!("\n{} files, {} ok, {} failed, {:.3}s", files.len(), files.len() - bad.len(), bad.len(), t.elapsed().as_secs_f64());
+    if !bad.is_empty() { println!("failed: {}", bad.join(", ")); }
+    !bad.is_empty() as i32
+}
 fn run() -> i32 {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (code, path) = match a.iter().map(|x| x.as_str()).collect::<Vec<_>>()[..] {
@@ -33,6 +53,7 @@ fn run() -> i32 {
             return if ok(std::process::Command::new("git").args(["pull", "--ff-only"])) && ok(&mut std::process::Command::new("./setup.sh")) { 0 } else { eprintln!("update failed in {dir}"); 1 };
         }
         ["--version"] => { println!("rusby {}", env!("CARGO_PKG_VERSION")); return 0; }
+        ref f if f.len() > 1 || std::path::Path::new(f[0]).is_dir() => return run_all(f),
         [f, ..] => match read(f) { Ok(t) => (t, f.to_string()), Err(e) => return e },
     };
     let i = interp::Interp::new(PathBuf::from(&path));
