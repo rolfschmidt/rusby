@@ -1,0 +1,155 @@
+# Runs unchanged in Ruby with helper.rb, the output has to be identical.
+puts [1, [2, [3, nil]]].flatten.inspect, [3, 1, 2].sort.reverse.join('-'), (1..4).each_cons(2).to_a.inspect
+puts [1, 2, 3, 4].each_slice(3).map(&:sum).inspect, %w[a b c].each_with_index.map { |c, i| c * i }.inspect
+puts (1..10).step(3).to_a.inspect, (0..-1).map { _1 }.inspect, (5..1).map { _1 }.inspect, (0...3).to_a.inspect
+puts 'abc'[1..], 'abcdef'[-3, 2], 'abc'[5].inspect, 'a,b,,c,,'.split(',').inspect, ' a  b '.split(' ').inspect, 'abc'.split('').inspect
+puts 'hello world'.sub(/o (\w)/, '0\1-').gsub(/[lo]/) { |m| m.upcase }, 'x1y22'.scan(/[a-z]\d+/).inspect, 'x1y22'.scan(/([a-z])(\d+)/).inspect
+puts 'foobar'.gsub(/(?<=foo)bar/, 'X'), 'aabb'.gsub(/(.)\1/, '<\1>'), 'a.b'.gsub('.', '-'), 'price: 10'.match(/(?<n>\d+)/)[:n]
+puts 'hello'.tr('a-y', 'b-z'), 'a-b_c'.delete('-_'), 'abcabc'.index('c', 3), 'abcabc'.rindex('b'), 'az'.succ, 'zz'.succ, 'hello'.count('l'), 'aabaab'.count('aab')
+puts '%05d|%-5s|%5.2f|%x|%08b|%s' % [42, 'ab', 3.14159, 255, 5, :sym], 'abc'.rjust(5, '.'), 'ab'.ljust(4) + '|', '0x1f'.hex, '101'.to_i(2), 255.to_s(16)
+puts (-7 / 2), (-7 % 3), 7.fdiv(2), 2**10, 10.gcd(4), 4.lcm(6), 3.7.floor, -3.7.round, 1.23456.round(2), 10.digits.inspect, 1e20, 1.0 / 3, 5.clamp(1, 3)
+h = { 'a' => 1, b: 2, [1, 2] => nil }
+puts h.size, h[[1, 2]].inspect, h.key?(:b), h.map { |k, v| [k, v] }.inspect, h.select { |_, v| v }.values.inspect, h.min_by { |k, v| v || 9 }.inspect
+puts h.to_a.inspect, h.sum { |k, v| v || 0 }, h.find { |k, v| v == 2 }.inspect, h.reject { |k, v| v.nil? }.keys.inspect, h.any? { |k, v| v == 2 }, h.count { |k, v| v }
+d = Hash.new { |hash, key| hash[key] = key * 2 }
+puts d[4], d.keys.inspect, d.fetch(9, 'no'), Hash.new(5)[1]
+puts [1, 2, 3, 4].partition(&:even?).inspect, %w[x yy z].group_by(&:size).values.inspect, [1, 1, 2].tally.values.inspect, [[1, 2], [3, 4]].transpose.inspect, [1, 2, 3].inject(:*), [1, 2, 3].reduce(10) { |a, b| a + b }
+puts [1, 2, 3].combination(2).to_a.inspect, [1, 2, 3].permutation(2).count, [1, 2].product([3, 4]).inspect, [3, 1, 2].max(2).inspect, [1, 2, 3, 4, 5][1..-2].inspect, [1, 2, 3].rotate.inspect, [1, 2, 3].each_with_object([]) { |x, m| m << x * 2 }.inspect
+a, (b, *c), *e, f = 1, [2, 3, 4], 5, 6, 7
+puts [a, b, c, e, f].inspect
+x = [5, 6]
+x[4] = 1
+x[0], x[1] = x[1], x[0]
+puts x.inspect, (x & [6, 1]).inspect, (x | [9]).inspect, (x - [nil]).inspect, x.compact.minmax.inspect, x.first(2).inspect, x.dig(0), x.index(5)
+v = Vector.new(1, 2)
+w = v
+w.x += 3
+puts v.to_s, (v + DIR_UP).to_s, (v - [1, 1]).to_s, v.manhattan(Vector.new(0, 0)), v.rotate_left.to_s, v == Vector.new(4, 2), DIRS_OPPOSITE[DIR_UP].to_s, '3_4'.to_vec.to_s
+m = "ab\ncd\nef".to_map
+puts m.maxx, m.maxy, m[Vector.new(1, 2)], m.select_value('c').keys.map(&:to_s).inspect, m.steps(Vector.new(0, 0)).map(&:to_s).inspect, m.keys.sum { |p| p.x * p.y }, m.is_a?(Hash)
+g = "S.#\n..#\n#.E".to_map
+puts g.shortest_path(Vector.new(0, 0), Vector.new(2, 2), skip_on: ->(map:, pos:, dir:, path:, seen:, data:) { map[pos] == '#' })[0], g.flood_pos(Vector.new(1, 1)).size
+cost = g.shortest_path(Vector.new(0, 0), Vector.new(2, 2), data: { cost: 0 }, stop_on: ->(map:, pos:, path:, seen:, data:, cost_min:) { [path.size, path, seen, data[:cost]] }, skip_on: lambda { |map:, pos:, dir:, path:, seen:, data:| data[:cost] += 2; map[pos] == '#' })
+puts cost[0], cost[3]
+
+class String
+  alias_method :size_original, :size
+
+  def shout(times = 1, mark: '!')
+    upcase + mark * times
+  end
+
+  def size
+    size_original + 100
+  end
+end
+puts 'hey'.shout(2), 'hey'.shout(mark: '?'), 'abc'.size
+
+module Scoring
+  def score
+    ints.sum
+  end
+end
+
+class String
+  include Scoring
+end
+puts '1 2 3'.score
+
+class Animal
+  attr_accessor :name
+  @@count = 0
+
+  def initialize(name)
+    @name = name
+    @@count += 1
+  end
+
+  def self.count = @@count
+  def to_s = "#{self.class}(#{name})"
+  def <=>(other) = name <=> other.name
+  def speak(&block) = block ? block.call(name) : '...'
+end
+
+class Dog < Animal
+  def initialize(name)
+    super
+    @tricks = []
+  end
+
+  def speak
+    super { |n| n + ' says ' + yield }
+  end
+end
+rex = Dog.new('Rex')
+puts rex.speak { 'wuff' }, rex.to_s, Animal.count, "#{rex}", [rex, Dog.new('Ace')].min.name, rex.is_a?(Animal), rex.respond_to?(:speak)
+
+State = Struct.new(:pos, :cost) do
+  def better?(other)
+    cost < other.cost
+  end
+end
+s1 = State.new(1, 5)
+s1.cost -= 1
+puts s1.better?(State.new(1, 5)), s1 == State.new(1, 4), s1.to_a.inspect, { s1 => 1 }[State.new(1, 4)]
+
+def risky(n)
+  yield n
+rescue ZeroDivisionError => e
+  "rescued #{e.message}"
+else
+  'fine'
+ensure
+  puts 'ensure'
+end
+puts risky(0) { |n| 1 / n }, risky(1) { |n| 1 / n }
+begin
+  raise ArgumentError, 'bad'
+rescue => e
+  puts e.class, e.message
+end
+puts (nil.foo rescue 'inline')
+
+def find_first(list)
+  list.each { |item| return item if item > 2 }
+  nil
+end
+puts find_first([1, 2, 3, 4]), [1, 2, 3].each { |z| break z * 10 if z == 2 }
+i = 0
+i += 1 while i < 10
+until i <= 5 do i -= 1 end
+puts i, (i > 3 && i < 9 ? 'mid' : 'out')
+puts case 'abc' when /^x/ then 1 when 'q', 'abc' then 2 else 3 end
+puts case 15 when 1..9 then 'small' when Integer then 'int' end
+r = loop do
+  i += 1
+  next if i.odd?
+  break i if i > 8
+end
+puts r
+memo = nil
+memo ||= 5
+memo &&= memo + 1
+puts memo, [nil, 1].compact.first&.succ, nil&.succ.inspect, nil.to_a.inspect, [].present?, ''.blank?, ' '.present?, 0.present?, [1, 2].exclude?(3), [1, 2].second
+puts <<~TEXT
+  heredoc #{1 + 1}
+    indented
+TEXT
+class Looper < Helper
+  def self.run
+    c = 0
+    while_stable do
+      c += 1
+      stable if c < 5
+    end
+    c
+  end
+end
+puts Looper.run, [[1, 2], [3, 4]].to_h { |p, q| [p, q * 2] }.values.sum, 'a1b2'.each_char.select { |ch| ch =~ /\d/ }.join, $~.inspect.nil?
+n = 0
+puts 3.times.map { cache(n) { n + 1 } }.inspect, (1..3).flat_map { |q| [q] * q }.inspect, [1, 2, 3, 5].slice_when { |p, q| q != p + 1 }.to_a.inspect, [4, 5].each.with_index(1).map { |p, q| p * q }.inspect
+puts [[1, 'b'], [1, 'a']].sort.inspect, %w[bb a].sort_by { |q| [-q.size, q] }.inspect, [0.1, 0.2, 0.3].sum.round(5), [1..3, 2..5].add_ranges([8..9]).inspect, (1..5).sum, ('a'..'e').to_a.join
+puts eval("acc = 5\nacc = acc + 1 if acc > 3\nreturn acc") if false
+heap = Heap.new { |p, q| p[0] < q[0] }
+[[3, 'c'], [1, 'a'], [2, 'b']].each { |q| heap << q }
+puts heap.pop.inspect, heap.size, heap.present?

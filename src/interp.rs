@@ -1,0 +1,644 @@
+//! Evaluates the syntax tree.
+use crate::ast::*;
+use crate::regex::Regex as RegexT;
+use crate::value::{Value::*, *};
+use std::cell::{Cell, RefCell};
+use std::io::Write;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+pub const CORE: &[(&str, &str)] = &[("Object", ""), ("NilClass", "Object"), ("TrueClass", "Object"), ("FalseClass", "Object"), ("Numeric", "Object"), ("Integer", "Numeric"), ("Float", "Numeric"),
+    ("Symbol", "Object"), ("String", "Object"), ("Array", "Object"), ("Hash", "Object"), ("Set", "Object"), ("Vector", "Object"), ("Range", "Object"), ("Proc", "Object"), ("Regexp", "Object"),
+    ("Class", "Object"), ("Heap", "Object"), ("Enumerator", "Object"), ("MatchData", "Object"), ("Map", "Hash"), ("Struct", "Object"),
+    ("Exception", "Object"), ("StandardError", "Exception"), ("RuntimeError", "StandardError"), ("ArgumentError", "StandardError"), ("NameError", "StandardError"), ("NoMethodError", "NameError"), ("TypeError", "StandardError"),
+    ("ZeroDivisionError", "StandardError"), ("IndexError", "StandardError"), ("KeyError", "IndexError"), ("StopIteration", "IndexError"), ("RangeError", "StandardError"), ("SyntaxError", "Exception"), ("NotImplementedError", "Exception"),
+    ("Kernel", "+"), ("Comparable", "+"), ("Enumerable", "+"), ("Math", "+"), ("Parallel", "+"), ("Marshal", "+"), ("File", "+"), ("Time", "+"), ("Process", "+"), ("Module", "Object"), ("Digest", "+"), ("ENV", "+")];
+pub mod k { pub const NIL: usize = 1; pub const TRUE: usize = 2; pub const FALSE: usize = 3; pub const INT: usize = 5; pub const FLOAT: usize = 6; pub const SYM: usize = 7; pub const STR: usize = 8;
+    pub const ARR: usize = 9; pub const HASH: usize = 10; pub const SET: usize = 11; pub const VEC: usize = 12; pub const RANGE: usize = 13; pub const PROC: usize = 14; pub const REGEX: usize = 15; pub const CLASS: usize = 16;
+    pub const HEAP: usize = 17; pub const ENUM: usize = 18; pub const MATCH: usize = 19; pub const MAP: usize = 20; pub const STRUCT: usize = 21; pub const EXC: usize = 22; }
+const SINGLETON: u32 = 0x8000_0000;
+
+pub struct Interp {
+    pub ver: Cell<u32>, pub ids: Cell<u32>, pub line: Cell<u32>, pub core: Vec<Rc<ClassT>>, pub globals: RefCell<FxMap<Id, Value>>, pub redef: Cell<bool>,
+    pub mcache: RefCell<FxMap<(u32, u32), Option<Rc<Method>>>>, pub last: RefCell<Value>, pub script: PathBuf, pub test_input: Cell<bool>, pub part2: Cell<bool>,
+    pub stable: RefCell<FxMap<Value, bool>>, pub cache: RefCell<FxMap<Value, Value>>, pub rng: Cell<u64>, pub out: RefCell<std::io::BufWriter<std::io::Stdout>>,
+    pub files: RefCell<FxMap<Value, Value>>, pub main: Value, pub tests: Cell<u32>, pub depth: Cell<u32>, pub loaded: RefCell<Vec<PathBuf>>, pub cur_file: RefCell<PathBuf>,
+}
+
+fn new_class(id: u32, name: Id, sup: Option<Rc<ClassT>>, module: bool, outer: Option<Rc<ClassT>>) -> Rc<ClassT> {
+    Rc::new(ClassT { id, name, sup, module, outer, methods: Default::default(), smethods: Default::default(), incs: Default::default(), exts: Default::default(), consts: Default::default(), iv: Default::default(), cv: Default::default(), fields: RefCell::new(None), kw_init: Cell::new(false) })
+}
+use crate::value::ClassT;
+
+type E<'a> = &'a Rc<Env>;
+type F<'a> = &'a Rc<Frame>;
+
+impl Interp {
+    pub fn new(script: PathBuf) -> Interp {
+        let mut core: Vec<Rc<ClassT>> = vec![];
+        for (i, (n, s)) in CORE.iter().enumerate() {
+            let sup = if s.is_empty() || *s == "+" { None } else { core.iter().find(|c| &*c.name.str() == *s).cloned() };
+            core.push(new_class(i as u32, intern(n), sup, *s == "+", None));
+        }
+        for c in &core { core[0].consts.borrow_mut().insert(c.name, Class(c.clone())); }
+        let kc = |m: &str, n: &str, v: Value| core.iter().find(|c| &*c.name.str() == m).unwrap().consts.borrow_mut().insert(intern(n), v);
+        kc("Float", "INFINITY", Float(f64::INFINITY)); kc("Float", "NAN", Float(f64::NAN)); kc("Float", "EPSILON", Float(f64::EPSILON)); kc("Math", "PI", Float(std::f64::consts::PI)); kc("Math", "E", Float(std::f64::consts::E));
+        kc("Integer", "MAX", Int(i64::MAX)); kc("Digest", "MD5", Class(new_class(900, intern("MD5"), None, true, None)));
+        kc("Process", "CLOCK_MONOTONIC", Int(1));
+        let main = Obj(Rc::new(ObjT { class: core[0].clone(), iv: Default::default() }));
+        Interp { ver: Cell::new(1), ids: Cell::new(1000), line: Cell::new(0), core, globals: Default::default(), redef: Cell::new(false), mcache: Default::default(), last: RefCell::new(Nil), script: script.clone(), test_input: Cell::new(false), part2: Cell::new(false),
+            stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script) }
+    }
+    pub fn id(&self) -> u32 { let i = self.ids.get() + 1; self.ids.set(i); i }
+    pub fn bump(&self) { self.ver.set(self.ver.get() + 1); self.mcache.borrow_mut().clear(); }
+    pub fn write(&self, s: &str) { let _ = self.out.borrow_mut().write_all(s.as_bytes()); }
+
+    // ---- errors
+    pub fn exc(&self, cls: &str, msg: String) -> Value {
+        let c = match self.core[0].consts.borrow().get(&intern(cls)) { Some(Class(c)) => c.clone(), _ => self.core[k::EXC + 2].clone() };
+        let o = ObjT { class: c, iv: Default::default() };
+        o.set(intern("message"), Value::string(msg)); o.set(intern("line"), Int(self.line.get() as i64));
+        Obj(Rc::new(o))
+    }
+    pub fn err<T>(&self, cls: &str, msg: impl Into<String>) -> Res<T> { Err(Ctrl::Raise(self.exc(cls, msg.into()))) }
+    pub fn no_method<T>(&self, r: &Value, n: Id) -> Res<T> {
+        let what = match r { Nil => "nil".to_string(), Bool(b) => b.to_string(), Class(c) => format!("class {}", c.name.str()), Obj(o) if o.class.id == 0 => return self.err("NameError", format!("undefined variable or method '{}'", n.str())), _ => format!("{} ({})", { let mut s = self.inspect(r)?; if s.chars().count() > 60 { s = s.chars().take(57).collect::<String>() + "..."; } s }, self.class_of(r).name.str()) };
+        self.err("NoMethodError", format!("undefined method '{}' for {}", n.str(), what))
+    }
+
+    // ---- classes and methods
+    pub fn class_of(&self, v: &Value) -> &Rc<ClassT> {
+        let i = match v { Nil => k::NIL, Bool(true) => k::TRUE, Bool(false) => k::FALSE, Int(_) => k::INT, Float(_) => k::FLOAT, Sym(_) => k::SYM, Str(_) => k::STR, Arr(_) => k::ARR, Hash(h) => if h.grid { k::MAP } else { k::HASH }, Set(_) => k::SET, Vec2(_) => k::VEC,
+            Range(_) => k::RANGE, Proc(_) => k::PROC, Regex(_) => k::REGEX, Obj(o) => { let p: *const Rc<ClassT> = &o.class; return unsafe { &*p }; } Class(_) => k::CLASS, Heap(_) => k::HEAP, Enum(_) => k::ENUM, Match(_) => k::MATCH };
+        &self.core[i]
+    }
+    pub fn mro(&self, c: &Rc<ClassT>, out: &mut Vec<Rc<ClassT>>) { out.push(c.clone()); for i in c.incs.borrow().iter().rev() { self.mro(i, out); } if let Some(s) = &c.sup { self.mro(s, out); } }
+    fn lookup(&self, key: u32, v: &Value, c: &Rc<ClassT>, name: Id) -> Option<Rc<Method>> {
+        if let Some(m) = self.mcache.borrow().get(&(key, name.0)) { return m.clone(); }
+        let m = self.chain(v, c, name, None);
+        self.mcache.borrow_mut().insert((key, name.0), m.clone());
+        m
+    }
+    /// Finds a method; with `after` only behind that owner (for `super`).
+    fn chain(&self, v: &Value, c: &Rc<ClassT>, name: Id, after: Option<u32>) -> Option<Rc<Method>> {
+        let mut skip = after.is_some();
+        if let Class(cl) = v {
+            let mut cur = Some(cl.clone());
+            while let Some(x) = cur {
+                if !skip { if let Some(m) = x.smethods.borrow().get(&name) { return Some(m.clone()); } }
+                if after == Some(x.id) { skip = false; }
+                for e in x.exts.borrow().iter().rev() { if let Some(m) = e.methods.borrow().get(&name) { if !skip { return Some(m.clone()); } } }
+                cur = x.sup.clone();
+            }
+        }
+        let mut l = vec![]; self.mro(c, &mut l);
+        for x in l { if !skip { if let Some(m) = x.methods.borrow().get(&name) { return Some(m.clone()); } } if after == Some(x.id) { skip = false; } }
+        None
+    }
+    #[inline] pub fn key_of(&self, v: &Value) -> u32 { match v { Class(c) => c.id | SINGLETON, _ => self.class_of(v).id } }
+    pub fn find(&self, v: &Value, name: Id) -> Option<Rc<Method>> { self.lookup(self.key_of(v), v, self.class_of(v), name) }
+    #[inline]
+    fn find_site(&self, v: &Value, name: Id, site: &Site) -> Option<Rc<Method>> {
+        let key = (self.key_of(v), self.ver.get());
+        if site.key.get() == key { return site.m.borrow().clone(); }
+        let m = self.lookup(key.0, v, self.class_of(v), name);
+        site.key.set(key); *site.m.borrow_mut() = m.clone();
+        m
+    }
+    /// Calls a method from native code.
+    pub fn send(&self, r: &Value, name: Id, a: &[Value], b: Option<&Rc<ProcT>>) -> Res {
+        match self.find(r, name) { Some(m) => self.invoke(&m, r, a, b), None => self.core_call(r, name, a, b) }
+    }
+    pub fn core_call(&self, r: &Value, name: Id, a: &[Value], b: Option<&Rc<ProcT>>) -> Res {
+        match self.builtin(r, name, a, b)? {
+            Some(v) => Ok(v),
+            None => {
+                if let Some(m) = self.find(r, intern("method_missing")) { let mut v = vec![Sym(name)]; v.extend_from_slice(a); return self.invoke(&m, r, &v, b); }
+                self.no_method(r, name)
+            }
+        }
+    }
+    pub fn invoke(&self, m: &Rc<Method>, r: &Value, a: &[Value], b: Option<&Rc<ProcT>>) -> Res {
+        match &m.body {
+            MBody::Code(c) => {
+                if self.depth.get() > 200_000 { return self.err("StandardError", "stack level too deep"); }
+                let env = Env::new(c.nslots, None);
+                let fr = Rc::new(Frame { self_: r.clone(), cref: m.cref.clone(), block: b.cloned(), id: self.id(), meth: Some(m.clone()), args: if c.zsuper { a.to_vec() } else { vec![] }, public_def: true });
+                self.bind(&c.params, &env, &fr, a, true, b)?;
+                self.depth.set(self.depth.get() + 1);
+                let p2 = if m.name.0 == s::part2 { Some(self.part2.replace(true)) } else { None };
+                let res = self.eval(&c.body, &env, &fr);
+                if let Some(o) = p2 { self.part2.set(o); }
+                self.depth.set(self.depth.get() - 1);
+                match res { Err(Ctrl::Return(i, v)) if i == fr.id => Ok(v), x => x }
+            }
+            MBody::Get(s) => Ok(match r { Obj(o) => o.get(*s), Class(c) => c.iv.borrow().iter().find(|x| x.0 == *s).map_or(Nil, |x| x.1.clone()), _ => Nil }),
+            MBody::Set(s) => { let v = a.get(0).cloned().unwrap_or(Nil); self.iv_set(r, *s, v.clone())?; Ok(v) }
+            MBody::Core(n) => self.core_call(r, *n, a, b),
+            MBody::Proc(p) => self.call_self(p, r, None, a),
+        }
+    }
+    pub fn iv_set(&self, r: &Value, s: Id, v: Value) -> Res<()> {
+        match r {
+            Obj(o) => o.set(s, v),
+            Class(c) => { let mut b = c.iv.borrow_mut(); if let Some(x) = b.iter_mut().find(|x| x.0 == s) { x.1 = v; } else { b.push((s, v)); } }
+            Hash(h) | Set(h) => { let mut b = h.iv.borrow_mut(); if let Some(x) = b.iter_mut().find(|x| x.0 == s) { x.1 = v; } else { b.push((s, v)); } }
+            _ => return self.err("StandardError", format!("instance variables are not supported on {}", self.class_of(r).name.str())),
+        }
+        Ok(())
+    }
+    pub fn iv_get(&self, r: &Value, s: Id) -> Value {
+        let g = |b: &RefCell<Vec<(Id, Value)>>| b.borrow().iter().find(|x| x.0 == s).map_or(Nil, |x| x.1.clone());
+        match r { Obj(o) => o.get(s), Class(c) => g(&c.iv), Hash(h) | Set(h) => g(&h.iv), _ => Nil }
+    }
+
+    fn bind(&self, p: &Params, env: E, fr: F, a: &[Value], strict: bool, b: Option<&Rc<ProcT>>) -> Res<()> {
+        if let Some(n) = p.plain {
+            if a.len() == n { for (i, v) in a.iter().enumerate() { env.set(i, v.clone()); } return Ok(()); }
+            if strict { return self.err("ArgumentError", format!("wrong number of arguments (given {}, expected {})", a.len(), n)); }
+            if n > 1 && a.len() == 1 { if let Arr(l) = &a[0] { for (i, v) in l.borrow().iter().take(n).enumerate() { env.set(i, v.clone()); } return Ok(()); } }
+            for (i, v) in a.iter().take(n).enumerate() { env.set(i, v.clone()); }
+            return Ok(());
+        }
+        let mut args: Vec<Value> = a.to_vec();
+        let has_kw = !p.kw.is_empty() || p.kwrest.is_some();
+        let npos = p.req.len() + p.post.len();
+        let mut kw = OMap::default();
+        if has_kw { if let Some(Hash(h)) = args.last() { if h.kw.get() || (!strict && args.len() > npos) { kw = h.m.borrow().clone(); args.pop(); } } }
+        if !strict && args.len() == 1 && (npos + p.opt.len() > 1 || (npos + p.opt.len() == 1 && (p.rest.is_some() || p.trailing_comma))) { if let Arr(l) = &args[0] { let l = l.borrow().clone(); args = l; } }
+        if strict && (args.len() < npos || (p.rest.is_none() && args.len() > npos + p.opt.len())) { return self.err("ArgumentError", format!("wrong number of arguments (given {}, expected {})", args.len(), npos)); }
+        let mut it = 0;
+        for t in &p.req { self.bind_pt(t, env, args.get(it).cloned().unwrap_or(Nil))?; it += 1; }
+        let mut avail = args.len().saturating_sub(npos);
+        for (i, d) in &p.opt { if avail > 0 { env.set(*i as usize, args[it].clone()); it += 1; avail -= 1; } else { let v = self.eval(d, env, fr)?; env.set(*i as usize, v); } }
+        if let Some(r) = &p.rest { let l: Vec<Value> = args[it.min(args.len())..(it + avail).min(args.len())].to_vec(); it += l.len(); if let Some(i) = r { env.set(*i as usize, Value::arr(l)); } }
+        for t in &p.post { self.bind_pt(t, env, args.get(it).cloned().unwrap_or(Nil))?; it += 1; }
+        for (n, i, d, _) in &p.kw {
+            match (kw.remove(&Sym(*n)), d) { (Some(v), _) => env.set(*i as usize, v), (None, Some(d)) => { let v = self.eval(d, env, fr)?; env.set(*i as usize, v); } (None, None) => return self.err("ArgumentError", format!("missing keyword: :{}", n.str())) }
+        }
+        if let Some(i) = p.kwrest { let h = Value::hash(kw.clone()); env.set(i as usize, h); } else if has_kw && strict && kw.len() > 0 { let n = self.inspect(&kw.iter().next().unwrap().0)?; return self.err("ArgumentError", format!("unknown keyword: {n}")); }
+        if let Some(i) = p.block { env.set(i as usize, b.map_or(Nil, |b| Proc(b.clone()))); }
+        Ok(())
+    }
+    fn bind_pt(&self, t: &PT, env: E, v: Value) -> Res<()> {
+        match t {
+            PT::Slot(i) => env.set(*i as usize, v),
+            PT::Rest(_) => {}
+            PT::Nested(l) => {
+                let a = match &v { Arr(a) => a.borrow().clone(), Nil => vec![], Vec2(p) => vec![p.x.get().v(), p.y.get().v()], _ => vec![v] };
+                let r = l.iter().position(|x| matches!(x, PT::Rest(_)));
+                for (i, t) in l.iter().enumerate() {
+                    match (r, t) {
+                        (Some(r), PT::Rest(s)) if i == r => { let e = a.len().saturating_sub(l.len() - r - 1).max(r.min(a.len())); if let Some(s) = s { env.set(*s as usize, Value::arr(a[r.min(a.len())..e].to_vec())); } }
+                        (Some(r), _) if i > r => { let j = (a.len() + i).wrapping_sub(l.len()); self.bind_pt(t, env, a.get(j).cloned().unwrap_or(Nil))?; }
+                        _ => self.bind_pt(t, env, a.get(i).cloned().unwrap_or(Nil))?,
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ---- blocks
+    fn mk_proc(&self, c: &Rc<Code>, env: E, fr: F) -> Rc<ProcT> { Rc::new(ProcT { body: PBody::Code(c.clone()), env: Some(env.clone()), frame: Some(fr.clone()), lambda: false, tag: self.id(), spare: RefCell::new(None) }) }
+    pub fn to_lambda(&self, p: &Rc<ProcT>) -> Rc<ProcT> {
+        let PBody::Code(c) = &p.body else { return p.clone() };
+        let f = p.frame.as_ref().unwrap(); let id = self.id();
+        let fr = Rc::new(Frame { self_: f.self_.clone(), cref: f.cref.clone(), block: f.block.clone(), id, meth: f.meth.clone(), args: f.args.clone(), public_def: f.public_def });
+        Rc::new(ProcT { body: PBody::Code(c.clone()), env: p.env.clone(), frame: Some(fr), lambda: true, tag: id, spare: RefCell::new(None) })
+    }
+    pub fn call_self(&self, p: &Rc<ProcT>, me: &Value, cref: Option<Rc<ClassT>>, a: &[Value]) -> Res {
+        let PBody::Code(c) = &p.body else { return self.call(p, a) };
+        let f = p.frame.as_ref().unwrap();
+        let fr = Rc::new(Frame { self_: me.clone(), cref: cref.unwrap_or_else(|| f.cref.clone()), block: f.block.clone(), id: self.id(), meth: f.meth.clone(), args: vec![], public_def: true });
+        let q = Rc::new(ProcT { body: PBody::Code(c.clone()), env: p.env.clone(), frame: Some(fr.clone()), lambda: false, tag: p.tag, spare: RefCell::new(None) });
+        match self.call(&q, a) { Err(Ctrl::Return(i, v)) if i == fr.id => Ok(v), x => x }
+    }
+    #[inline] pub fn call1(&self, p: &Rc<ProcT>, a: Value) -> Res { self.call(p, std::slice::from_ref(&a)) }
+    /// Hands over an element of an iteration; hash entries arrive as key and value.
+    #[inline] pub fn call_item(&self, p: &Rc<ProcT>, a: Value, b: Option<Value>) -> Res {
+        match b { None => self.call1(p, a), Some(b) => if p.takes_two() { self.call(p, &[a, b]) } else if let PBody::Native(_) = p.body { self.call(p, &[a, b]) } else { self.call1(p, Value::arr(vec![a, b])) } }
+    }
+    pub fn call(&self, p: &Rc<ProcT>, a: &[Value]) -> Res {
+        match &p.body {
+            PBody::Native(f) => f(self, a),
+            PBody::Sym(n) => { if a.is_empty() { return self.err("ArgumentError", "no receiver given"); } self.send(&a[0], *n, &a[1..], None) }
+            PBody::Code(c) => {
+                let spare = p.spare.borrow_mut().take();
+                let env = match spare { Some(e) => { let v = unsafe { &mut *e.vars.get() }; for x in v.iter_mut() { *x = Nil; } e } None => Env::new(c.nslots, p.env.clone()) };
+                let fr = p.frame.as_ref().unwrap();
+                if c.params.plain == Some(1) && !p.lambda { if let Some(v) = a.get(0) { env.set(0, v.clone()); } } else { self.bind(&c.params, &env, fr, a, p.lambda, None)?; }
+                let r = loop {
+                    match self.eval(&c.body, &env, fr) {
+                        Err(Ctrl::Next(v)) => break Ok(v),
+                        Err(Ctrl::Redo) => continue,
+                        Err(Ctrl::Return(i, v)) if p.lambda && i == p.tag => break Ok(v),
+                        Err(Ctrl::Break(0, v)) => break if p.lambda { Ok(v) } else { Err(Ctrl::Break(p.tag, v)) },
+                        x => break x,
+                    }
+                };
+                if Rc::strong_count(&env) == 1 { *p.spare.borrow_mut() = Some(env); }
+                r
+            }
+        }
+    }
+
+    // ---- constants
+    pub fn const_get(&self, cref: &Rc<ClassT>, n: Id) -> Option<Value> {
+        let mut c = Some(cref.clone());
+        while let Some(x) = c { if x.id != 0 { if let Some(v) = x.consts.borrow().get(&n) { return Some(v.clone()); } } c = x.outer.clone(); }
+        let mut l = vec![]; self.mro(cref, &mut l);
+        for x in l { if let Some(v) = x.consts.borrow().get(&n) { return Some(v.clone()); } }
+        self.core[0].consts.borrow().get(&n).cloned()
+    }
+
+    // ---- calls
+    fn args(&self, l: &[Node], env: E, fr: F) -> Res<Vec<Value>> {
+        let mut v = Vec::with_capacity(l.len());
+        for n in l {
+            match &n.k {
+                N::Splat(e) => { let x = self.eval(e, env, fr)?; if let Arr(a) = &x { v.extend(a.borrow().iter().cloned()); } else if let Nil = x {} else { v.extend(self.to_vec(&x)?); } }
+                N::Kwargs(p) => { let h = self.hash(p, env, fr)?; if h.len() > 0 { let h = Value::hash(h); if let Hash(x) = &h { x.kw.set(true); } v.push(h); } }
+                _ => v.push(self.eval(n, env, fr)?),
+            }
+        }
+        Ok(v)
+    }
+    fn hash(&self, p: &[(Node, Node)], env: E, fr: F) -> Res<OMap> {
+        let mut m = OMap::default();
+        for (a, b) in p {
+            if let N::DSplat(e) = &a.k { if let Hash(h) = self.eval(e, env, fr)? { for (x, y) in h.m.borrow().iter() { m.insert(x.clone(), y.clone()); } } continue; }
+            let x = self.eval(a, env, fr)?; let y = self.eval(b, env, fr)?; m.insert(x, y);
+        }
+        Ok(m)
+    }
+    fn block(&self, b: &BlockArg, env: E, fr: F) -> Res<Option<Rc<ProcT>>> {
+        Ok(match b {
+            BlockArg::None => None,
+            BlockArg::Code(c) => Some(self.mk_proc(c, env, fr)),
+            BlockArg::Pass(n) => match self.eval(n, env, fr)? { Nil => None, Proc(p) => Some(p), Sym(s) => Some(Rc::new(ProcT { body: PBody::Sym(s), env: None, frame: None, lambda: true, tag: 0, spare: RefCell::new(None) })), x => return self.err("TypeError", format!("{} cannot be used as a block", self.inspect(&x)?)) },
+        })
+    }
+    #[inline(never)]
+    fn eval_call(&self, c: &Call, env: E, fr: F) -> Res {
+        let r;
+        let recv: &Value = match &c.recv { None => &fr.self_, Some(n) => { r = self.eval(n, env, fr)?; &r } };
+        if c.safe { if let Nil = recv { return Ok(Nil); } }
+        if let (Vec2(v), true) = (recv, c.args.is_empty()) { if !self.redef.get() { if c.name.0 == s::x { return Ok(v.x.get().v()); } if c.name.0 == s::y { return Ok(v.y.get().v()); } } }
+        let b = self.block(&c.blk, env, fr)?;
+        let res = if c.simple {
+            match &c.args[..] {
+                [] => self.dispatch(c, recv, &[], b.as_ref(), fr),
+                [x] => { let a = [self.eval(x, env, fr)?]; self.dispatch(c, recv, &a, b.as_ref(), fr) }
+                [x, y] => { let a = [self.eval(x, env, fr)?, self.eval(y, env, fr)?]; self.dispatch(c, recv, &a, b.as_ref(), fr) }
+                l => { let a = self.args(l, env, fr)?; self.dispatch(c, recv, &a, b.as_ref(), fr) }
+            }
+        } else { let a = self.args(&c.args, env, fr)?; self.dispatch(c, recv, &a, b.as_ref(), fr) };
+        match (res, &b) { (Err(Ctrl::Break(t, v)), Some(b)) if t == b.tag && t != 0 => Ok(v), (x, _) => x }
+    }
+    #[inline]
+    fn dispatch(&self, c: &Call, recv: &Value, a: &[Value], b: Option<&Rc<ProcT>>, fr: F) -> Res {
+        if let Some(m) = self.find_site(recv, c.name, &c.site) { return self.invoke(&m, recv, a, b); }
+        if c.recv.is_none() { if let Some(v) = self.kernel(c.name, a, b, fr)? { return Ok(v); } if let Class(_) = recv {} else if !c.parens && a.is_empty() && b.is_none() { if let Some(v) = self.builtin(recv, c.name, a, b)? { return Ok(v); } return if let Some(m) = self.find(recv, intern("method_missing")) { self.invoke(&m, recv, &[Sym(c.name)], None) } else { self.err("NameError", format!("undefined variable or method '{}'", c.name.str())) }; } }
+        self.core_call(recv, c.name, a, b)
+    }
+    pub fn eq(&self, a: &Value, b: &Value) -> Res<bool> {
+        if let Obj(_) = a { if let Some(m) = self.find(a, Sym2(s::op_eq)) { return Ok(self.invoke(&m, a, std::slice::from_ref(b), None)?.truthy()); } }
+        Ok(a == b)
+    }
+    fn bin(&self, op: Op, l: Value, r: Value, site: &Site) -> Res {
+        if !self.redef.get() {
+            if let (Vec2(a), Vec2(b)) = (&l, &r) {
+                if let (Num::I(ax), Num::I(ay), Num::I(bx), Num::I(by)) = (a.x.get(), a.y.get(), b.x.get(), b.y.get()) {
+                    match op { Op::Add => return Ok(Value::vi(ax + bx, ay + by)), Op::Sub => return Ok(Value::vi(ax - bx, ay - by)), Op::Eq => return Ok(Bool(ax == bx && ay == by)), Op::Ne => return Ok(Bool(ax != bx || ay != by)), _ => {} }
+                }
+            }
+        }
+        let n = match op { Op::Add => s::op_add, Op::Sub => s::op_sub, Op::Mul => s::op_mul, Op::Div => s::op_div, Op::Mod => s::op_mod, Op::Lt => s::op_lt, Op::Gt => s::op_gt, Op::Le => s::op_le, Op::Ge => s::op_ge, Op::Eq => return Ok(Bool(self.eq2(&l, &r, site)?)), Op::Ne => return Ok(Bool(!self.eq2(&l, &r, site)?)) };
+        if self.redef.get() || matches!(l, Obj(_)) { if let Some(m) = self.find_site(&l, Sym2(n), site) { return self.invoke(&m, &l, std::slice::from_ref(&r), None); } }
+        self.core_call(&l, Sym2(n), std::slice::from_ref(&r), None)
+    }
+    fn eq2(&self, l: &Value, r: &Value, site: &Site) -> Res<bool> {
+        if self.redef.get() || matches!(l, Obj(_)) { if let Some(m) = self.find_site(l, Sym2(s::op_eq), site) { return Ok(self.invoke(&m, l, std::slice::from_ref(r), None)?.truthy()); } }
+        Ok(l == r)
+    }
+    fn index(&self, r: &Value, i: Value, site: &Site) -> Res {
+        if !self.redef.get() {
+            match (r, &i) {
+                (Arr(a), Int(n)) => { let a = a.borrow(); let j = if *n < 0 { *n + a.len() as i64 } else { *n }; return Ok(if j < 0 { Nil } else { a.get(j as usize).cloned().unwrap_or(Nil) }); }
+                (Hash(h), _) => { if let Some(v) = h.m.borrow().get(&i) { return Ok(v.clone()); } return self.hash_default(r, h, &i); }
+                _ => {}
+            }
+        }
+        if let Some(m) = self.find_site(r, Sym2(s::op_idx), site) { return self.invoke(&m, r, &[i], None); }
+        self.core_call(r, Sym2(s::op_idx), &[i], None)
+    }
+    pub fn hash_default(&self, r: &Value, h: &HashObj, k: &Value) -> Res { let p = h.def_proc.borrow().clone(); if let Some(p) = p { return self.call(&p, &[r.clone(), k.clone()]); } Ok(h.def.borrow().clone()) }
+
+    fn assign(&self, t: &Node, v: Value, env: E, fr: F) -> Res<()> {
+        match &t.k {
+            N::LAsgn(d, i, _) => { let mut e = env; for _ in 0..*d { e = e.parent.as_ref().unwrap(); } e.set(*i as usize, v); }
+            N::IAsgn(s, _) => self.iv_set(&fr.self_, *s, v)?,
+            N::GAsgn(s, _) => { self.globals.borrow_mut().insert(*s, v); }
+            N::CVAsgn(s, _) => { let mut c = fr.cref.clone(); loop { if c.cv.borrow().contains_key(s) { break; } match &c.sup { Some(x) => { let x = x.clone(); c = x; } None => { c = fr.cref.clone(); break; } } } c.cv.borrow_mut().insert(*s, v); }
+            N::CAsgn(s, _) => {
+                // `Name = Struct.new(...)` names the class
+                let v = match &v { Class(c) if &*c.name.str() == "" => { let n = Rc::new(ClassT { id: c.id, name: *s, sup: c.sup.clone(), module: c.module, outer: c.outer.clone(), methods: RefCell::new(c.methods.borrow().clone()), smethods: RefCell::new(c.smethods.borrow().clone()), incs: RefCell::new(c.incs.borrow().clone()), exts: Default::default(), consts: RefCell::new(c.consts.borrow().clone()), iv: Default::default(), cv: Default::default(), fields: RefCell::new(c.fields.borrow().clone()), kw_init: c.kw_init.clone() }); Class(n) } _ => v };
+                if let Vec2(x) = &v { x.frozen.set(true); }
+                fr.cref.consts.borrow_mut().insert(*s, v); self.bump();
+            }
+            N::AttrAsgn(b, n, safe) => { let r = self.eval(&b.0, env, fr)?; if *safe && matches!(r, Nil) { return Ok(()); } self.send(&r, *n, &[v], None)?; }
+            N::IdxAsgn(b) => { let r = self.eval(&b.0, env, fr)?; let mut a = self.args(&b.1, env, fr)?; a.push(v); self.idx_set(&r, a)?; }
+            N::MLhs(l) => self.destructure(l, v, env, fr)?,
+            N::Splat(t) => self.assign(t, v, env, fr)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    fn idx_set(&self, r: &Value, mut a: Vec<Value>) -> Res<()> {
+        if !self.redef.get() && a.len() == 2 {
+            match (r, &a[0]) {
+                (Hash(h), _) => { let v = a.pop().unwrap(); h.put(a.pop().unwrap(), v); return Ok(()); }
+                (Arr(x), Int(i)) if *i >= 0 && (*i as usize) < x.borrow().len() => { let i = *i as usize; let _o = std::mem::replace(&mut x.borrow_mut()[i], a.pop().unwrap()); return Ok(()); }
+                _ => {}
+            }
+        }
+        self.send(r, Sym2(s::op_idxset), &a, None).map(|_| ())
+    }
+    fn destructure(&self, l: &[Node], v: Value, env: E, fr: F) -> Res<()> {
+        let a = match &v { Arr(a) => a.borrow().clone(), Nil => vec![], Vec2(_) => vec![v], _ => vec![v] };
+        let sp = l.iter().position(|n| matches!(n.k, N::Splat(_)));
+        for (i, t) in l.iter().enumerate() {
+            match sp {
+                Some(p) if i == p => { let from = p.min(a.len()); let to = a.len().saturating_sub(l.len() - p - 1).max(from); self.assign(t, Value::arr(a[from..to].to_vec()), env, fr)?; }
+                Some(p) if i > p => { let j = (a.len() + i).wrapping_sub(l.len()); self.assign(t, a.get(j).cloned().unwrap_or(Nil), env, fr)?; }
+                _ => self.assign(t, a.get(i).cloned().unwrap_or(Nil), env, fr)?,
+            }
+        }
+        Ok(())
+    }
+    /// Current value of an assignment target, and the target with its receiver evaluated once.
+    fn op_asgn(&self, t: &Node, env: E, fr: F, f: &mut dyn FnMut(Value) -> Res<Option<Value>>) -> Res {
+        let get = |v: Value, f: &mut dyn FnMut(Value) -> Res<Option<Value>>| -> Res<(Value, Option<Value>)> { let o = v.clone(); let n = f(v)?; Ok((o, n)) };
+        match &t.k {
+            N::IdxAsgn(b) => {
+                let r = self.eval(&b.0, env, fr)?; let mut a = self.args(&b.1, env, fr)?;
+                let cur = if a.len() == 1 { self.index(&r, a[0].clone(), &Site::default())? } else { self.send(&r, Sym2(s::op_idx), &a, None)? };
+                let (o, n) = get(cur, f)?; if let Some(n) = n { a.push(n.clone()); self.idx_set(&r, a)?; return Ok(n); } Ok(o)
+            }
+            N::AttrAsgn(b, n, safe) => {
+                let r = self.eval(&b.0, env, fr)?; if *safe && matches!(r, Nil) { return Ok(Nil); }
+                let g = n.str(); let cur = self.send(&r, intern(&g[..g.len() - 1]), &[], None)?;
+                let (o, v) = get(cur, f)?; if let Some(v) = v { self.send(&r, *n, &[v.clone()], None)?; return Ok(v); } Ok(o)
+            }
+            _ => {
+                let cur = match &t.k {
+                    N::LAsgn(d, i, _) => { let mut e = env; for _ in 0..*d { e = e.parent.as_ref().unwrap(); } e.get(*i as usize) }
+                    N::IAsgn(s, _) => self.iv_get(&fr.self_, *s), N::GAsgn(s, _) => self.globals.borrow().get(s).cloned().unwrap_or(Nil), N::CVAsgn(s, _) => self.cvar(*s, fr).unwrap_or(Nil), N::CAsgn(s, _) => self.const_get(&fr.cref, *s).unwrap_or(Nil), _ => Nil,
+                };
+                let (o, n) = get(cur, f)?; if let Some(n) = n { self.assign(t, n.clone(), env, fr)?; return Ok(n); } Ok(o)
+            }
+        }
+    }
+    fn cvar(&self, s: Id, fr: F) -> Option<Value> { let mut c = Some(fr.cref.clone()); while let Some(x) = c { if let Some(v) = x.cv.borrow().get(&s) { return Some(v.clone()); } c = x.sup.clone(); } None }
+
+    #[inline] fn opt(&self, n: &Option<Box<Node>>, env: E, fr: F) -> Res { match n { Some(n) => self.eval(n, env, fr), None => Ok(Nil) } }
+
+    /// Hot nodes only, so the stack frame stays small; everything else is in `eval_more`.
+    pub fn eval(&self, n: &Node, env: E, fr: F) -> Res {
+        match &n.k {
+            N::LVar(0, i) => Ok(env.get(*i as usize)),
+            N::Lit(v) => Ok(v.clone()),
+            N::Bin(op, b, site) => { if let (Some(x), Some(y)) = (Self::peek(&b.0, env), Self::peek(&b.1, env)) { if let Some(v) = Self::int_op(*op, x, y) { return Ok(v); } } self.eval_bin(n, *op, b, site, env, fr) }
+            N::Call(c) => { let r = self.eval_call(c, env, fr); if r.is_err() { self.mark_err(n, &r); } r }
+            N::If(b) => if self.test(&b.0, env, fr)? { self.eval(&b.1, env, fr) } else { self.eval(&b.2, env, fr) },
+            N::Seq(l) => { let (last, init) = l.split_last().unwrap(); for x in init { self.eval(x, env, fr)?; } self.eval(last, env, fr) }
+            N::LAsgn(0, i, v) => { let v = self.eval(v, env, fr)?; env.set(*i as usize, v.clone()); Ok(v) }
+            N::Not(e) => Ok(Bool(!self.test(e, env, fr)?)),
+            N::Nil => Ok(Nil),
+            N::OpAsgn(b, op) => {
+                if let (N::LAsgn(0, i, _), Some(y)) = (&b.0.k, Self::peek(&b.1, env)) {
+                    if let Some(Int(x)) = env.peek(*i as usize) {
+                        let v = match op.0 { s::op_add => x.checked_add(y), s::op_sub => x.checked_sub(y), s::op_mul => x.checked_mul(y), _ => None };
+                        if let Some(v) = v { env.set(*i as usize, Int(v)); return Ok(Int(v)); }
+                    }
+                }
+                self.eval_more(n, env, fr)
+            }
+            _ => self.eval_more(n, env, fr),
+        }
+    }
+    /// Integer value of a local variable or literal without cloning.
+    #[inline(always)] fn peek(n: &Node, env: E) -> Option<i64> {
+        match &n.k { N::Lit(Int(i)) => Some(*i), N::LVar(0, i) => if let Some(Int(x)) = env.peek(*i as usize) { Some(*x) } else { None }, N::LVar(1, i) => if let Some(Int(x)) = env.parent.as_ref().and_then(|e| e.peek(*i as usize)) { Some(*x) } else { None }, _ => None }
+    }
+    #[inline(always)] fn int_op(op: Op, x: i64, y: i64) -> Option<Value> {
+        match op {
+            Op::Add => x.checked_add(y).map(Int), Op::Sub => x.checked_sub(y).map(Int), Op::Mul => x.checked_mul(y).map(Int),
+            Op::Lt => Some(Bool(x < y)), Op::Gt => Some(Bool(x > y)), Op::Le => Some(Bool(x <= y)), Op::Ge => Some(Bool(x >= y)), Op::Eq => Some(Bool(x == y)), Op::Ne => Some(Bool(x != y)),
+            Op::Div if y > 0 => Some(Int(x.div_euclid(y))), Op::Mod if y > 0 => Some(Int(x.rem_euclid(y))), _ => None,
+        }
+    }
+    /// Evaluates a condition.
+    #[inline] fn test(&self, n: &Node, env: E, fr: F) -> Res<bool> {
+        match &n.k {
+            N::Bin(op, b, _) if matches!(op, Op::Lt | Op::Gt | Op::Le | Op::Ge | Op::Eq | Op::Ne) => if let (Some(x), Some(y)) = (Self::peek(&b.0, env), Self::peek(&b.1, env)) { return Ok(match op { Op::Lt => x < y, Op::Gt => x > y, Op::Le => x <= y, Op::Ge => x >= y, Op::Eq => x == y, _ => x != y }); },
+            N::Not(e) => return Ok(!self.test(e, env, fr)?),
+            N::And(b) => return Ok(self.test(&b.0, env, fr)? && self.test(&b.1, env, fr)?),
+            N::Or(b) => return Ok(self.test(&b.0, env, fr)? || self.test(&b.1, env, fr)?),
+            _ => {}
+        }
+        Ok(self.eval(n, env, fr)?.truthy())
+    }
+    #[inline(never)] fn eval_bin(&self, n: &Node, op: Op, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
+        let l = self.eval(&b.0, env, fr)?; let r = self.eval(&b.1, env, fr)?;
+        if let (Int(x), Int(y)) = (&l, &r) { if let Some(v) = Self::int_op(op, *x, *y) { return Ok(v); } }
+        self.mark(n);
+        self.bin(op, l, r, site)
+    }
+    #[inline(never)] fn eval_more(&self, n: &Node, env: E, fr: F) -> Res {
+        match &n.k {
+            N::Placeholder => Ok(Nil), N::True => Ok(Bool(true)), N::False => Ok(Bool(false)), N::SelfV => Ok(fr.self_.clone()),
+            N::Str(x) => Ok(Value::str(x)),
+            N::LVar(d, i) => { let mut e = env; for _ in 0..*d { e = e.parent.as_ref().unwrap(); } Ok(e.get(*i as usize)) }
+            N::LAsgn(d, i, v) => { let v = self.eval(v, env, fr)?; let mut e = env; for _ in 0..*d { e = e.parent.as_ref().unwrap(); } e.set(*i as usize, v.clone()); Ok(v) }
+            N::Idx(b, site) => { let r = self.eval(&b.0, env, fr)?; let i = self.eval(&b.1, env, fr)?; self.mark(n); self.index(&r, i, site) }
+            N::And(b) => { let l = self.eval(&b.0, env, fr)?; if l.truthy() { self.eval(&b.1, env, fr) } else { Ok(l) } }
+            N::Or(b) => { let l = self.eval(&b.0, env, fr)?; if l.truthy() { Ok(l) } else { self.eval(&b.1, env, fr) } }
+            N::IVar(s) => Ok(self.iv_get(&fr.self_, *s)),
+            N::IAsgn(s, v) => { let v = self.eval(v, env, fr)?; self.iv_set(&fr.self_, *s, v.clone())?; Ok(v) }
+            N::GVar(x) => { let nm = x.str(); if &*nm == "~" { return Ok(self.last.borrow().clone()); } if &*nm == "0" { return Ok(Value::str(&self.script.to_string_lossy())); } Ok(self.globals.borrow().get(x).cloned().unwrap_or(Nil)) }
+            N::CVar(s) => match self.cvar(*s, fr) { Some(v) => Ok(v), None => self.err("NameError", format!("uninitialized class variable @@{}", s.str())) },
+            N::GAsgn(_, v) | N::CVAsgn(_, v) | N::CAsgn(_, v) => { let v = self.eval(v, env, fr)?; self.assign(n, v.clone(), env, fr)?; Ok(v) }
+            N::Nth(i) => Ok(match &*self.last.borrow() { Match(m) => m.g(*i), _ => Nil }),
+            N::Const(sc, name, ver, cell) => {
+                if let Some(sc) = sc {
+                    let r = self.eval(sc, env, fr)?;
+                    if let Class(c) = &r { let mut x = Some(c.clone()); while let Some(y) = x { if let Some(v) = y.consts.borrow().get(name) { return Ok(v.clone()); } x = y.sup.clone(); } return self.err("NameError", format!("uninitialized constant {}::{}", c.name.str(), name.str())); }
+                    return self.err("TypeError", "not a class or module");
+                }
+                if ver.get() == self.ver.get() { return Ok(cell.borrow().clone()); }
+                self.mark(n);
+                match self.const_get(&fr.cref, *name) { Some(v) => { ver.set(self.ver.get()); *cell.borrow_mut() = v.clone(); Ok(v) } None => self.err("NameError", format!("uninitialized constant {}", name.str())) }
+            }
+            N::DStr(p) => { let mut o = String::new(); for x in p { match &x.k { N::Str(t) => o.push_str(t), _ => { let v = self.eval(x, env, fr)?; self.to_s_into(&v, &mut o)?; } } } Ok(Value::string(o)) }
+            N::DSym(p) => { let mut o = String::new(); for x in p { let v = self.eval(x, env, fr)?; self.to_s_into(&v, &mut o)?; } Ok(Value::sym(&o)) }
+            N::Regex(p, f, cache) => {
+                if let Some(v) = &*cache.borrow() { return Ok(v.clone()); }
+                let mut o = String::new(); let mut fixed = true;
+                for x in p { match &x.k { N::Str(t) => o.push_str(t), _ => { fixed = false; match self.eval(x, env, fr)? { Regex(r) => { o += "(?:"; o += &r.src; o.push(')'); } v => self.to_s_into(&v, &mut o)? } } } }
+                self.mark(n);
+                let v = self.regex(&o, f)?;
+                if fixed { *cache.borrow_mut() = Some(v.clone()); }
+                Ok(v)
+            }
+            N::Array(l) => Ok(Value::arr(self.args(l, env, fr)?)),
+            N::Hash(p) | N::Kwargs(p) => Ok(Value::hash(self.hash(p, env, fr)?)),
+            N::Splat(e) => { let v = self.eval(e, env, fr)?; Ok(Value::arr(self.to_vec(&v)?)) }
+            N::DSplat(e) => self.eval(e, env, fr),
+            N::Range(a, b, x) => { let a = self.opt(a, env, fr)?; let b = self.opt(b, env, fr)?; Ok(Range(Rc::new((a, b, *x)))) }
+            N::MAsgn(l, v) => { let v = self.eval(v, env, fr)?; self.destructure(l, v.clone(), env, fr)?; Ok(v) }
+            N::MLhs(_) => Ok(Nil),
+            N::AttrAsgn(b, name, safe) => { let r = self.eval(&b.0, env, fr)?; if *safe && matches!(r, Nil) { return Ok(Nil); } let v = self.eval(&b.1, env, fr)?; self.mark(n); self.send(&r, *name, std::slice::from_ref(&v), None)?; Ok(v) }
+            N::IdxAsgn(b) => { let r = self.eval(&b.0, env, fr)?; let mut a = self.args(&b.1, env, fr)?; let v = self.eval(&b.2, env, fr)?; a.push(v.clone()); self.mark(n); self.idx_set(&r, a)?; Ok(v) }
+            N::OpAsgn(b, op) => {
+                let kind = match op.0 { s::op_add => Some(Op::Add), s::op_sub => Some(Op::Sub), s::op_mul => Some(Op::Mul), s::op_div => Some(Op::Div), s::op_mod => Some(Op::Mod), _ => None };
+                self.op_asgn(&b.0, env, fr, &mut |cur| {
+                    let r = self.eval(&b.1, env, fr)?;
+                    if let (Int(x), Int(y), Some(Op::Add)) = (&cur, &r, kind) { if let Some(z) = x.checked_add(*y) { return Ok(Some(Int(z))); } }
+                    self.mark(n);
+                    Ok(Some(match kind { Some(o) => self.bin(o, cur, r, &Site::default())?, None => self.send(&cur, *op, &[r], None)? }))
+                })
+            }
+            N::OrAsgn(b) => self.op_asgn(&b.0, env, fr, &mut |cur| if cur.truthy() { Ok(None) } else { self.eval(&b.1, env, fr).map(Some) }),
+            N::AndAsgn(b) => self.op_asgn(&b.0, env, fr, &mut |cur| if !cur.truthy() { Ok(None) } else { self.eval(&b.1, env, fr).map(Some) }),
+            N::While { cond, body, neg, post } => {
+                let mut first = *post;
+                loop {
+                    if !first && self.test(cond, env, fr)? == *neg { return Ok(Nil); }
+                    first = false;
+                    match self.eval(body, env, fr) { Ok(_) | Err(Ctrl::LoopNext) => {} Err(Ctrl::LoopBreak(v)) => return Ok(v), Err(e) => return Err(e) }
+                }
+            }
+            N::Case(subj, whens, els) => {
+                let sv = match subj { Some(s) => Some(self.eval(s, env, fr)?), None => None };
+                for (cs, body) in whens {
+                    for c in cs {
+                        let hit = match (&c.k, &sv) {
+                            (N::Splat(e), Some(v)) => { let l = self.eval(e, env, fr)?; let mut h = false; for x in self.to_vec(&l)? { if self.case_eq(&x, v)? { h = true; break; } } h }
+                            (_, Some(v)) => { let x = self.eval(c, env, fr)?; self.case_eq(&x, v)? }
+                            (_, None) => self.eval(c, env, fr)?.truthy(),
+                        };
+                        if hit { return self.eval(body, env, fr); }
+                    }
+                }
+                self.eval(els, env, fr)
+            }
+            N::Break(v, lp) => { let v = self.opt(v, env, fr)?; Err(if *lp { Ctrl::LoopBreak(v) } else { Ctrl::Break(0, v) }) }
+            N::Next(v, lp) => { let v = self.opt(v, env, fr)?; Err(if *lp { Ctrl::LoopNext } else { Ctrl::Next(v) }) }
+            N::Return(v) => { let v = self.opt(v, env, fr)?; Err(Ctrl::Return(fr.id, v)) }
+            N::Redo => Err(Ctrl::Redo), N::Retry => Err(Ctrl::Retry),
+            N::Yield(a) => {
+                let a = self.args(a, env, fr)?;
+                match &fr.block { Some(b) => { let b = b.clone(); self.call(&b, &a) } None => { self.mark(n); self.err("StandardError", "no block given (yield)") } }
+            }
+            N::Super(a, b) => {
+                let args = match a { Some(a) => self.args(a, env, fr)?, None => fr.args.clone() };
+                let b = self.block(b, env, fr)?.or_else(|| fr.block.clone());
+                let Some(m) = &fr.meth else { return self.err("StandardError", "super called outside of method") };
+                self.mark(n);
+                match self.chain(&fr.self_, self.class_of(&fr.self_), m.name, Some(m.owner)) { Some(m) => self.invoke(&m, &fr.self_, &args, b.as_ref()), None => self.core_call(&fr.self_, m.name, &args, b.as_ref()) }
+            }
+            N::Defined(e) => Ok(match &e.k { N::Call(c) if c.recv.is_none() => if self.find(&fr.self_, c.name).is_some() { Value::str("method") } else { Nil }, N::IVar(s) => if matches!(self.iv_get(&fr.self_, *s), Nil) { Nil } else { Value::str("instance-variable") }, N::Const(..) => if self.eval(e, env, fr).is_ok() { Value::str("constant") } else { Nil }, _ => Value::str("expression") }),
+            N::Lambda(c) => { let p = self.mk_proc(c, env, fr); Ok(Proc(self.to_lambda(&p))) }
+            N::Begin { body, rescues, els, ens } => {
+                let r = loop {
+                    let r = self.eval(body, env, fr);
+                    let r = match r { Ok(v) => match els { Some(e) => self.eval(e, env, fr), None => Ok(v) }, x => x };
+                    let Err(Ctrl::Raise(ex)) = r else { break r };
+                    let mut out = None;
+                    for (cls, var, b) in rescues {
+                        let mut hit = cls.is_empty() && matches!(&ex, Obj(o) if o.class.is_a(k::EXC as u32 + 1));
+                        for c in cls { let c = self.eval(c, env, fr)?; for c in if let Arr(a) = &c { a.borrow().clone() } else { vec![c] } { if self.case_eq(&c, &ex)? { hit = true; } } }
+                        if hit { if let Some(v) = var { self.assign(v, ex.clone(), env, fr)?; } self.globals.borrow_mut().insert(intern("!"), ex.clone()); out = Some(self.eval(b, env, fr)); break; }
+                    }
+                    match out { Some(Err(Ctrl::Retry)) => continue, Some(x) => break x, None => break Err(Ctrl::Raise(ex)) }
+                };
+                if let Some(e) = ens { self.eval(e, env, fr)?; }
+                r
+            }
+            N::Def(single, name, c) => {
+                let mk = |o: &Rc<ClassT>| Rc::new(Method { name: *name, body: MBody::Code(c.clone()), owner: o.id, cref: if o.id == 0 { fr.cref.clone() } else { o.clone() } });
+                if *single || !fr.public_def {
+                    let Class(o) = &fr.self_ else { return self.err("TypeError", "singleton methods are only supported on classes") };
+                    o.smethods.borrow_mut().insert(*name, mk(o));
+                } else {
+                    let o = &fr.cref;
+                    if (o.id as usize) < self.core.len() && !name.str().starts_with(|c: char| c.is_alphabetic() || c == '_') { self.redef.set(true); }
+                    o.methods.borrow_mut().insert(*name, mk(o));
+                    if o.id == k::VEC as u32 && (name.0 == s::x || name.0 == s::y) { self.redef.set(true); }
+                }
+                self.bump();
+                Ok(Sym(*name))
+            }
+            N::Class(name, sup, body, module) => {
+                let sup = match sup { Some(s) => match self.eval(s, env, fr)? { Class(c) => Some(c), _ => return self.err("TypeError", "superclass must be a class") }, None => None };
+                let old = fr.cref.consts.borrow().get(name).cloned();
+                let cls = match old { Some(Class(c)) => c, _ => {
+                    let sup = if *module { None } else { Some(sup.unwrap_or_else(|| self.core[0].clone())) };
+                    let c = new_class(self.id(), *name, sup, *module, Some(fr.cref.clone()));
+                    fr.cref.consts.borrow_mut().insert(*name, Class(c.clone())); self.bump(); c
+                } };
+                self.class_body(&cls, body, true)
+            }
+            N::SClass(body) => { let Class(c) = &fr.self_ else { return self.err("TypeError", "class << self is only supported in classes") }; self.class_body(c, body, false) }
+            N::Test(b, src) => self.run_test(&b.0, &b.1, src, env, fr),
+            _ => unreachable!("handled in eval"),
+        }
+    }
+    fn class_body(&self, c: &Rc<ClassT>, body: &Rc<Code>, public_def: bool) -> Res {
+        let fr = Rc::new(Frame { self_: Class(c.clone()), cref: c.clone(), block: None, id: self.id(), meth: None, args: vec![], public_def });
+        self.eval(&body.body, &Env::new(body.nslots, None), &fr)
+    }
+    fn run_test(&self, l: &Node, r: &Node, src: &str, env: E, fr: F) -> Res {
+        let want = self.eval(r, env, fr)?;
+        let t = std::time::Instant::now();
+        let got = self.eval(l, env, fr)?;
+        let d = t.elapsed().as_secs_f64();
+        let ok = self.eq(&got, &want)?;
+        self.write(&format!("{:<5} {src}   {d:.3}s\n", if ok { "ok" } else { "FAIL" }));
+        self.tests.set(self.tests.get() + 1);
+        if ok { let _ = self.out.borrow_mut().flush(); return Ok(Nil); }
+        let (w, g) = (self.inspect(&want)?, self.inspect(&got)?);
+        self.write(&format!("      expected: {w}\n      got:      {g}\n"));
+        Err(Ctrl::Stop)
+    }
+    #[inline(always)] fn mark(&self, n: &Node) { if n.line < 1 << 24 { self.line.set(n.line); } }
+    /// Remembers the innermost script line of a fresh error.
+    #[inline] fn mark_err(&self, n: &Node, r: &Res) { if let Err(Ctrl::Raise(Obj(o))) = r { if n.line < 1 << 24 && !matches!(o.get(Sym2(s::located)), Bool(true)) { o.set(intern("line"), Int(n.line as i64)); o.set(Sym2(s::located), Bool(true)); } } }
+
+    pub fn case_eq(&self, pat: &Value, v: &Value) -> Res<bool> {
+        Ok(match pat {
+            Class(c) => { let mut l = vec![]; self.mro(self.class_of(v), &mut l); l.iter().any(|x| x.id == c.id) }
+            Range(_) => self.send(pat, Sym2(s::include_q), std::slice::from_ref(v), None)?.truthy(),
+            Regex(r) => match v { Str(t) => self.do_match(r, &t.s.borrow())?.truthy(), Sym(t) => r.is_match(&t.str()), _ => false },
+            Proc(p) => self.call1(p, v.clone())?.truthy(),
+            _ => self.eq(pat, v)?,
+        })
+    }
+    pub fn regex(&self, src: &str, f: &str) -> Res { match RegexT::new(src, f) { Ok(r) => Ok(Value::Regex(Rc::new(r))), Err(e) => self.err("StandardError", e) } }
+    pub fn do_match(&self, r: &Rc<RegexT>, t: &str) -> Res {
+        let m = match r.at(t, 0) { Some(c) => Match(Rc::new(MatchObj { re: r.clone(), s: t.into(), c })), None => Nil };
+        *self.last.borrow_mut() = m.clone();
+        Ok(m)
+    }
+    /// Runs source text (file, prelude or `eval`).
+    pub fn run(&self, src: &str, hi: u32, me: &Value, cref: &Rc<ClassT>) -> Res {
+        let c = match crate::parser::parse(src, hi) { Ok(c) => c, Err(e) => return self.err("SyntaxError", e) };
+        let fr = Rc::new(Frame { self_: me.clone(), cref: cref.clone(), block: None, id: self.id(), meth: None, args: vec![], public_def: true });
+        let r = match self.eval(&c.body, &Env::new(c.nslots, None), &fr) { Err(Ctrl::Return(i, v)) if i == fr.id => Ok(v), x => x };
+        r
+    }
+    pub fn make_class(&self, name: Id, sup: Rc<ClassT>) -> Rc<ClassT> { new_class(self.id(), name, Some(sup), false, None) }
+}
+#[allow(non_snake_case)] #[inline(always)] pub fn Sym2(i: u32) -> Id { crate::value::Id(i) }

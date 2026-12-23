@@ -1,0 +1,12 @@
+[package]
+name = "rusby"
+version = "0.1.0"
+edition = "2021"
+description = "Small, fast scripting language with Ruby syntax for Advent of Code"
+
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false

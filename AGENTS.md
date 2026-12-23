@@ -1,0 +1,54 @@
+# Notes for contributors and agents
+
+rusby is a Ruby-like scripting language for Advent of Code, interpreted by Rust. The goal is to solve
+Advent of Code 2027 with it. The syntax follows the solutions in `rolfschmidt/advent-of-code`.
+
+## Decisions
+
+Keep this list up to date. Add new decisions here, do not leave them in a chat.
+
+| Topic | Decision |
+| --- | --- |
+| Name, extension | `rusby`, `.rsb` |
+| Language | All output, errors, code, comments and docs are in English |
+| Platform | Only Debian on x86-64, also in WSL. Built per machine with `target-cpu=native` |
+| Syntax | A subset of Ruby. Existing solutions should run unchanged apart from their tests |
+| Tests | `test call == expected`, one line. No RSpec, no `describe`, `it` or `expect` |
+| Open classes | Every class can be reopened, `alias_method`, `super` and `include` work, core methods can be replaced |
+| Core or helper | Rust: used by many solutions or expensive. Script: everything else, so it stays easy to change |
+| Helper behaviour | Where `helper.rb` changed Ruby (`lines`, `count`, descending ranges), its behaviour is the default |
+| Vectors | Mutable with reference semantics, like in Ruby. Hash, Set and Map keep their own copy of a vector key. Constants such as `DIR_UP` are locked |
+| Regex | PCRE2, loaded from the system library at runtime. `^`/`$` match at line breaks and `/m` lets `.` match newlines, as in Ruby |
+| Input | `file` and `file_test` download with `AOC_SESSION` and cache next to the script. The token goes to curl through stdin |
+| Integers | 64 bit, an overflow raises an error |
+| Dependencies | No crates |
+| Benchmark | The 2026 days, compared with Ruby. They get their own repository, `advent-of-prompt` |
+
+## Layout
+
+| File | Content |
+| --- | --- |
+| `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Text to syntax tree. Local variables are resolved to slots while parsing |
+| `src/interp.rs` | Evaluation, method lookup, calls, exceptions. `eval` holds only hot nodes, the rest is in `eval_more` |
+| `src/builtins.rs` | Core methods, one function per type |
+| `src/prelude.rsb` | Core methods written in rusby, taken from `helper.rb` |
+| `src/value.rs` | Values, symbols, ordered hash |
+| `src/regex.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, puzzle input, RSpec converter, small-object allocator |
+| `build.rs` | Turns every `s::name` in the sources into a symbol number. `_q` means `?`, `_x` means `!`, `op_add` means `+` |
+
+It walks the syntax tree directly. Bytecode or a JIT come only if measurements ask for it.
+
+## Checks
+
+```bash
+cargo build --release
+target/release/rusby tests/rusby.rsb     # every line has to be ok
+target/release/rusby tests/core.rsb      # output has to match Ruby with helper.rb
+```
+
+A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`.
+
+## Open
+
+- Z3 (used by three old solutions and 2026 day 7 part 2)
+- `Parallel` with real threads

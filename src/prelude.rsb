@@ -1,0 +1,934 @@
+# Part of the core that is written in rusby itself. Reopen any class to change it.
+# Hot functions (maps, vectors, path finding, parsing) live in src/builtins.rs.
+
+class String
+  def to_vec3
+    Vector3.new(*split('_').ints)
+  end
+
+  def to_range
+    to_i.to_range
+  end
+
+  def dash_pair
+    result = self.split('-')
+    result = result.ints if result.all?(&:is_number?)
+    result
+  end
+
+  def halve
+    [self[0, self.size/2], self[self.size/2..-1]]
+  end
+
+  def sequences(count: nil)
+    s      = self.to_s
+    n      = s.size
+    result = []
+    (1...n).each do |len|
+      next unless n % len == 0
+      seq = s[0, len]
+      if s == seq * (n / len)
+        result << s.to_i
+        break if count && result.count == count
+      end
+    end
+    result
+  end
+
+  def is_upper?
+    self == self.upcase
+  end
+
+  def is_lower?
+    self == self.downcase
+  end
+
+  def rsub(pattern, replace)
+    pattern = Regexp.quote(pattern) if pattern.is_a?(String)
+    sub(/(?s:.*)\K#{pattern}/, replace)
+  end
+end
+
+class Integer
+  def to_vec3
+    Vector3.new(self, self, self)
+  end
+end
+
+class Array
+  # merges numbers and ranges that overlap or touch
+
+  def rangify
+    result = []
+    map { |v| v.is_a?(Range) ? v : (v..v) }.sort_by { |v| [v.min, v.max] }.each do |v|
+      if result.any? && v.min <= result.last.max + 1
+        result[-1] = (result.last.min..[result.last.max, v.max].max)
+      else
+        result << v
+      end
+    end
+    result
+  end
+
+  def same?
+    self.uniq.size <= 1
+  end
+
+  def to_blocks
+    self.join("\n\n")
+  end
+
+  def to_lines
+    self.join("\n")
+  end
+
+  def highest_number(size)
+    result = []
+    li = 0
+    while result.size < size do
+      fi = nil
+      (li..(self.size - (size - result.size))).each do |ci|
+        if fi.nil? || self[fi] < self[ci]
+          fi = ci
+        end
+      end
+      result << self[fi]
+      li = fi + 1
+    end
+    result
+  end
+
+  def to_2ds
+    result = ""
+    self.each_with_index do |y, yi|
+      y.each_with_index do |x, xi|
+        result += x
+      end
+      result += "\n"
+    end
+    result
+  end
+def pos(x, y)
+  return if !pos?(x: x, y: y)
+  self[y][x]
+end
+
+  def pos?(x: nil, y: nil)
+    result = true
+    if x && (x < 0 || x > self[0].length - 1)
+      result = false
+    end
+    if y && (y < 0 || y > self.length - 1)
+      result = false
+    end
+    result
+  end
+
+  def to_vec3
+    Vector3.new(self[0], self[1], self[2])
+  end
+
+  def dirs
+    path   = self.first.is_a?(String) ? self.map(&:to_vec) : self
+    result = []
+    (0..path.size - 2).each do |ai|
+      va = path[ai]
+      vb = path[ai + 1]
+      result << vb - va
+    end
+    result
+  end
+
+  def rotated_variants
+    result = []
+    result << self
+    result << self.transpose.map { _1.reverse }
+    result << self.reverse.map { _1.reverse }
+    result << self.transpose.reverse.map { _1 }
+    result.uniq
+  end
+
+  def flipped_variants
+    result = []
+    result << self.reverse
+    result << self.transpose
+    result << self.map { _1.reverse }
+    result << self.transpose.reverse.map { _1.reverse }
+    result.uniq
+  end
+
+  def all_variants
+    (rotated_variants + flipped_variants).uniq
+  end
+
+  def ensure_ranges
+    self.map{|v| v.is_a?(Range) ? v : v.to_range }
+  end
+
+  def include_ranges?(values)
+    Array.wrap(values).all? do |value|
+      value = value.to_range if value.respond_to?(:to_range)
+      self.ensure_ranges.any? { _1.include?(value.min) && _1.include?(value.max) }
+    end
+  end
+
+  def add_ranges(values)
+    (self.ensure_ranges + Array.wrap(values).ensure_ranges).flatten.compact.rangify.ensure_ranges
+  end
+
+  def sub_ranges(values)
+    result = self
+    Array.wrap(values).each do |value|
+      new_result = []
+      result.each do |r|
+        new_result << r - value
+      end
+      result = new_result.flatten.compact.rangify.ensure_ranges
+    end
+    result
+  end
+
+  def intersect_ranges(values)
+    self.map do |r|
+      r = r.to_range if r.respond_to?(:to_range)
+      Array.wrap(values).each do |value|
+        value = value.to_range if value.respond_to?(:to_range)
+        r = r & value
+      end
+      r
+    end.flatten.compact.rangify.ensure_ranges
+  end
+
+  def uniq_ranges
+    self.ensure_ranges.flatten.compact.rangify.ensure_ranges
+  end
+
+  def poligon_perimeter
+    self.each_cons(2).sum {|a, b| a.poligon_distance(b) }
+  end
+
+  def poligon_inner_area
+    self.each_cons(2).sum {|a, b| (a.x * b.y) - (b.x * a.y) }.abs / 2
+  end
+
+  def poligon_sides
+    samexy = self.combination(2).select do |pa, pb|
+      pa.x == pb.x || pa.y == pb.y
+    end
+    sides = []
+    samexy.each do |pa, pb|
+      (pa.x..pb.x).each do |px|
+        (pa.y..pb.y).each do |py|
+          sides << Vector.new(px, py)
+        end
+      end
+    end
+    sides
+  end
+
+  def rectangle_area
+    maxx = self.map(&:x).map(&:abs).sort.reverse.reduce(&:-) + 1
+    maxy = self.map(&:y).map(&:abs).sort.reverse.reduce(&:-) + 1
+    maxx * maxy
+  end
+
+  def poligon_area
+    (self.poligon_inner_area + (self.poligon_perimeter / 2) + 1)
+  end
+end
+
+class Hash
+  def to_2ds(highlight: [], xrange: nil, yrange: nil, fill_nil: false, same_color: false)
+    highlight = highlight.clone.map(&:to_vec) if highlight.present? && highlight.first.is_a?(String)
+    xrange = (self.minx..self.maxx) if xrange.nil?
+    yrange = (self.miny..self.maxy) if yrange.nil?
+    result = ""
+    yrange.each do |yi|
+      xrange.each do |xi|
+        pos = Vector.new(xi, yi)
+        if fill_nil && self[pos].nil?
+          self[pos] = '.'
+        end
+        if same_color && highlight.include?(pos)
+          result += "\e[33m#{self[pos].to_s}\e[0m"
+        elsif highlight.first == pos
+          result += "\e[33m#{self[pos].to_s}\e[0m"
+        elsif highlight.last == pos
+          result += "\e[31m#{self[pos].to_s}\e[0m"
+        elsif highlight.include?(pos)
+          result += "\e[32m#{self[pos].to_s}\e[0m"
+        else
+          result += self[pos].to_s
+        end
+      end
+      result += "\n"
+    end
+    result
+  end
+
+  def each_2d(mx = maxx + 1, my = maxy + 1)
+    (0..(my - 1)).each do |cy|
+      (0..(mx - 1)).each do |cx|
+        yield(cx, cy, Vector.new(cx,cy))
+      end
+    end
+  end
+
+  def area_edges(list, directions: DIRS_PLUS)
+    result = Set.new
+    list.each do |check|
+      directions.each do |dir|
+        pos = check + dir
+        next if list.include?(pos)
+        result << [pos, Vector.new(dir.x, dir.y)]
+      end
+    end
+    return result
+  end
+
+  def area_sides(edges)
+    edges_uniq   = Set.new
+    edges_search = edges.dup.to_a
+    opposite_dirs = {
+      DIR_UP => [DIR_LEFT, DIR_RIGHT],
+      DIR_DOWN => [DIR_LEFT, DIR_RIGHT],
+      DIR_RIGHT => [DIR_UP, DIR_DOWN],
+      DIR_LEFT => [DIR_UP, DIR_DOWN],
+    }
+    while edges_search.present? do
+      rowa = edges_search.shift
+      posa, dira = rowa
+      opposite_dirs[dira].each do |search_dir|
+        (1..1000000000000).each do |step|
+          rowl = [posa + (search_dir * step), dira]
+          if edges_search.include?(rowl)
+            edges_search = edges_search.select{ _1 != rowl }
+          else
+            break
+          end
+        end
+      end
+      edges_uniq << rowa
+    end
+    edges_uniq
+  end
+
+  def flood_areas
+    areas = []
+    seen  = Set.new
+    self.each do |pos, value|
+      next if seen.include?(pos)
+      result = self.flood_pos(pos)
+      areas |= [result]
+      seen += result
+    end
+    areas
+  end
+
+  def manhattan_paths(start, stop, block_char: '#')
+    result   = []
+    path     = []
+    cur_pos  = start.clone
+    (cur_pos.x..stop.x).each do |xi|
+      check_pos = Vector.new(xi, cur_pos.y)
+      break if self[check_pos].blank? || self[check_pos] == block_char
+      path |= [check_pos]
+      cur_pos.x = xi
+    end
+    (cur_pos.y..stop.y).each do |yi|
+      check_pos = Vector.new(cur_pos.x, yi)
+      break if self[check_pos].blank? || self[check_pos] == block_char
+      path |= [check_pos]
+      cur_pos.y = yi
+    end
+    if cur_pos == stop
+      result |= [path]
+    end
+    path     = []
+    cur_pos  = start.clone
+    (cur_pos.y..stop.y).each do |yi|
+      check_pos = Vector.new(cur_pos.x, yi)
+      break if self[check_pos].blank? || self[check_pos] == block_char
+      path |= [check_pos]
+      cur_pos.y = yi
+    end
+    (cur_pos.x..stop.x).each do |xi|
+      check_pos = Vector.new(xi, cur_pos.y)
+      break if self[check_pos].blank? || self[check_pos] == block_char
+      path |= [check_pos]
+      cur_pos.x = xi
+    end
+    if cur_pos == stop
+      result |= [path]
+    end
+    result
+  end
+
+  def shortest_path_full(start, stop, block: nil, directions: DIRS_PLUS, skip_on: nil, stop_on: nil, data: {})
+    shortest      = nil
+    shortest_path = nil
+    shortest_seen = nil
+    cost_min      = nil
+    cost_seen     = {}
+    pos_dir_seen  = {}
+    queue = Heap.new do |a, b|
+      if a[3][:cost]
+        a[3][:cost] < b[3][:cost]
+      elsif shortest.nil?
+        a[0].manhattan(stop) < b[0].manhattan(stop)
+      else
+        a[1].size < b[1].size
+      end
+    end
+    start_seen = Set.new
+    start_seen << start.to_s
+    queue << [start, [start.to_s], start_seen, data]
+    while queue.present? do
+      queue_pos, path, seen, data = queue.pop
+      if stop_on.present?
+        if queue_pos == stop && (cost_min.nil? || cost_min >= data[:cost])
+          result = stop_on.call(map: self, pos: queue_pos, path: path, seen: seen, data: data, cost_min: cost_min)
+          if result.present?
+            shortest, shortest_path, shortest_seen, cost_min = result
+            next
+          end
+        end
+      else
+        if queue_pos == stop && (shortest.nil? || path.size < shortest)
+          shortest      = path.size
+          shortest_path = path
+          shortest_seen = seen
+          next
+        end
+      end
+      steps(queue_pos, directions, with_dir: true).each do |pos, dir|
+        next if seen.include?(pos.to_s)
+        pos_path = path.clone
+        pos_seen = seen.clone
+        pos_data = data.deep_dup
+        pos_path << pos.to_s
+        pos_seen << pos.to_s
+        next if skip_on && skip_on.call(map: self, pos: pos, dir: dir, path: pos_path, seen: pos_seen, data: pos_data).present?
+        if pos_data.key?(:cost)
+          next if cost_min && cost_min < pos_data[:cost]
+          cs_key = "#{pos}_#{dir}"
+          next if cost_seen[cs_key] && cost_seen[cs_key] < pos_data[:cost]
+          cost_seen[cs_key] = pos_data[:cost]
+        else
+          pos_dir_key = "#{pos}_#{dir}"
+          next if pos_dir_seen[pos_dir_key] && pos_dir_seen[pos_dir_key] <= pos_path.size
+          pos_dir_seen[pos_dir_key] = pos_path.size
+        end
+        queue << [pos, pos_path, pos_seen, pos_data]
+      end
+    end
+    return if shortest.blank?
+    return [shortest, shortest_path, shortest_seen, cost_min]
+  end
+
+  def find_paths(...)
+    result = find_paths_deep(...)
+    {
+      total: result.count,
+      total_destinations: result.map(&:last).uniq.count,
+      paths: result,
+    }
+  end
+
+  def find_paths_deep(start, path: [], directions: DIRS_PLUS, wrap: false, stop_on:, skip_on: nil, data: {})
+    result = []
+    path << start.to_s if path.blank?
+    if stop_on.call(map: self, start: start, path: path, data: data).present?
+      result << path
+      return result
+    end
+    self.steps(start, directions, wrap: wrap, with_dir: true).each do |pos, dir|
+      pos_path = path.clone
+      pos_data = data.deep_dup
+      next if pos_path.include?(pos.to_s)
+      pos_path << pos.to_s
+      next if skip_on && skip_on.call(map: self, from: start, pos: pos, dir: dir, path: pos_path, data: pos_data).present?
+      result += self.find_paths_deep(pos, path: pos_path, stop_on: stop_on, skip_on: skip_on, data: pos_data)
+    end
+    result
+  end
+
+  def select_pattern(pattern, maxlength: nil, directions: DIRS_ALL, wrap: false, xrange: (minx..maxx), yrange: (miny..maxy))
+    result = []
+    yrange.each do |yi|
+      xrange.each do |xi|
+        result += select_pattern_pos(Vector.new(xi, yi), pattern, maxlength: maxlength, directions: directions, wrap: wrap)
+      end
+    end
+    result
+  end
+
+  def select_pattern_pos(start_pos, pattern_list, maxlength: nil, directions: DIRS_ALL, wrap: false)
+    if pattern_list.is_a?(String)
+      maxlength    = pattern_list.size if maxlength.nil?
+      pattern_list = %r{^#{Regexp.escape(pattern_list)}$}
+    end
+    maxlength = 10 if maxlength.nil?
+    directions   = Array.wrap(directions) if !directions.is_a?(Array)
+    pattern_list = Array.wrap(pattern_list) if !pattern_list.is_a?(Array)
+    if pattern_list.is_a?(String)
+      pattern_list.map! do |pattern|
+        maxlength  = pattern.size
+        %r{^#{Regexp.escape(pattern)}$}
+      end
+    end
+    result = []
+    directions.each do |direction|
+      search   = ['']
+      pos_list = []
+      pattern_list.each_with_index do |pattern, pi|
+        pos = Vector.new(start_pos.x + (pi * DIRS_NEXT_LINE[direction].x), start_pos.y + (pi * DIRS_NEXT_LINE[direction].y))
+        (0..maxlength - 1).each do |step|
+          if !wrap
+            pos += direction if step.positive?
+            raise 'next_direction' if self[pos].nil?
+          else
+            pos = Vector.new((start_pos.x + (step * direction.x)) % (maxx + 1), (start_pos.y + (step * direction.y)) % (maxy + 1))
+          end
+          search[-1] += self[pos]
+          pos_list << pos
+          next if search[-1] !~ pattern
+          if pi < pattern_list.size - 1
+            search << ''
+            break
+          end
+          result.push({
+            match: search,
+            direction: direction,
+            from: start_pos,
+            to: pos,
+            list: pos_list,
+          })
+          break
+        end
+      end
+    rescue => e
+      next if e.message == 'next_direction'
+      raise e
+    end
+    result
+  end
+
+  def push_dir(pos, dir, move_pattern, free_char: '.', block_char: '#')
+    if self[pos + dir] == free_char
+      self[pos], self[pos + dir] = self[pos + dir], self[pos]
+      return self
+    end
+    return if self[pos + dir] == block_char
+    xrange = nil
+    yrange = nil
+    if dir == DIR_DOWN
+      xrange = (0..maxx)
+      yrange = ((pos.y + dir.y)..maxy)
+    elsif dir == DIR_UP
+      xrange = (0..maxx)
+      yrange = (0..(pos.y + dir.y))
+    elsif dir == DIR_RIGHT
+      xrange = ((pos.x + dir.x)..maxx)
+      yrange = ((pos.y + dir.y)..maxy)
+    elsif dir == DIR_LEFT
+      xrange = (0..(pos.x + dir.x))
+      yrange = (0..(pos.y + dir.y))
+    end
+    moveable = select_pattern(move_pattern, directions: DIR_RIGHT, xrange: xrange, yrange: yrange).map do |row|
+      row[:list].to_set
+    end
+    moveable_flatten = moveable.present? ? moveable.inject(:+) : Set.new
+    return if moveable_flatten.exclude?(pos + dir)
+    connected = Set.new
+    queue     = [pos]
+    seen      = Set.new
+    while queue.present?
+      check_pos = queue.shift
+      connected << check_pos
+      next if seen.include?(check_pos)
+      seen << check_pos
+      steps(check_pos, dir).each do |step_pos|
+        next if moveable_flatten.exclude?(step_pos)
+        queue << step_pos
+        moveable.each do |matching|
+          next if matching.exclude?(step_pos)
+          matching.each do |also_pos|
+            next if also_pos == step_pos
+            queue << also_pos
+          end
+        end
+      end
+    end
+    return if connected.select { connected.exclude?(_1 + dir) }.any? { self[_1 + dir] != free_char }
+    new_map = self.clone
+    connected = if [DIR_UP, DIR_DOWN].include?(dir)
+                  connected.sort_by { _1.y }
+                else
+                  connected.sort_by { _1.x }
+                end
+    connected.reverse! if [DIR_DOWN, DIR_RIGHT].include?(dir)
+    connected.each do |check_pos|
+      new_map[check_pos + dir] = self[check_pos]
+      new_map[check_pos] = '.'
+    end
+    new_map
+  end
+
+  def step(pos, dir, wrap: false)
+    if wrap
+      Vector.new((pos.x + dir.x) % maxx, (pos.y + dir.y) % maxy)
+    else
+      pos + dir
+    end
+  end
+
+  def squares(rotate: false)
+    vecs = self.keys
+    found = []
+    vecs.combination(2).each do |a, b|
+      diff = b - a
+      next if diff.x.zero? && diff.y.zero?
+      next if !rotate && !(diff.x.zero? || diff.y.zero?)
+      [[-diff.y, diff.x].to_vec, [diff.y, -diff.x].to_vec].each do |perp|
+        c = b + perp
+        d = a + perp
+        if self.key?(c) && self.key?(d)
+          found << [a, b, c, d].sort_by { |v| [v.x, v.y] }
+        end
+      end
+    end
+    found.uniq
+  end
+end
+
+Vector3 = Struct.new(:x, :y, :z) do
+  def self.[](x, y)
+    self.new(x, y)
+  end
+
+  def self.random
+    self.new(rand(-1.0..1.0), rand(-1.0..1.0), rand(-1.0..1.0))
+  end
+
+  def +(v)
+    v = v.to_vec3 if v.respond_to?(:to_vec3)
+    self.class.new(self.x + v.x, self.y + v.y, self.z + v.z)
+  end
+
+  def -(v)
+    v = v.to_vec3 if v.respond_to?(:to_vec3)
+    self.class.new(self.x - v.x, self.y - v.y, self.z - v.z)
+  end
+
+  def *(v)
+    v = v.to_vec3 if v.respond_to?(:to_vec3)
+    self.class.new(self.x * v.x, self.y * v.y, self.z * v.z)
+  end
+
+  def /(v)
+    v = v.to_vec3 if v.respond_to?(:to_vec3)
+    self.class.new(self.x / v.x, self.y / v.y, self.z / v.z)
+  end
+
+  def product(v)
+    self.x * v.x + self.y * v.y + self.z * v.z
+  end
+
+  def euclidean(pos)
+    sum_of_squares = self.to_a.zip(pos.to_a).map { |a_i, b_i| (a_i - b_i)**2 }.sum
+    Math.sqrt(sum_of_squares)
+  end
+
+  def normalize
+    l = self.r
+    Vector3.new(self.x / l, self.y / l, self.z / l)
+  end
+
+  def magnitude
+    Math.sqrt(self.x.abs2 + self.y.abs2 + self.z.abs2)
+  end
+  alias_method :r, :magnitude
+  alias_method :norm, :magnitude
+
+  def to_a
+    [x, y, z]
+  end
+
+  def ==(other)
+    x == other.x && y == other.y && z == other.z
+  end
+  alias_method :==, :eql?
+
+  def hash
+    [x, y, z].hash
+  end
+end
+
+class Box
+  attr_accessor :fx, :fy, :fz, :tx, :ty, :tz
+
+  def initialize(fx, fy, fz, tx, ty, tz)
+    @fx = fx
+    @fy = fy
+    @fz = fz
+    @tx = tx
+    @ty = ty
+    @tz = tz
+  end
+
+  def overlaps?(other)
+    return [self.fz, other.fz].max <= [self.tz, other.tz].min && [self.fx, other.fx].max <= [self.tx, other.tx].min && [self.fy, other.fy].max <= [self.ty, other.ty].min
+  end
+
+  def to_a
+    [fx, fy, fz, tx, ty, tz]
+  end
+end
+
+class Node
+  attr_accessor :value, :prev, :next
+
+  def initialize(value)
+    @value = value
+    @prev = self
+    @next = self
+  end
+
+  def delete
+    @prev.next = @next
+    @next.prev = @prev
+    @value
+  end
+
+  def insert(value)
+    node = Node.new(value)
+    node.prev = self
+    node.next = @next
+    @next.prev = node
+    @next = node
+    node
+  end
+end
+
+GraphPath = Struct.new(:starting_point, :ending_point, :distance, :path)
+
+class Graph
+  attr_accessor :graph
+
+  def initialize(graph)
+    @graph = graph
+  end
+
+  def edges
+    @edges ||= begin
+      result = []
+      graph.each do |key, values|
+        values.each do |value, weight|
+          result << [key, value, weight || 0]
+        end
+      end
+      result
+    end
+  end
+
+  def matrix
+    @matrix ||= begin
+      ids    = edges.flat_map { |from, to, _| [from, to] }.uniq.sort.each_with_index.to_h
+      result = Array.new(ids.size) { Array.new(ids.size, 0) }
+      edges.each do |from, to, weight|
+        result[ids[from]][ids[to]] = weight
+        result[ids[to]][ids[from]] = weight
+      end
+      result
+    end
+  end
+
+  def minimum_cut
+    best = [Float::INFINITY, []]
+    n = matrix.length
+    co = Array.new(n) { |i| [i] }
+    (1...n).each do |ph|
+      w = matrix[0].dup
+      s = t = 0
+      (n - ph).times do
+        w[t] = -Float::INFINITY
+        s, t = t, w.index(w.max)
+        (0...n).each { |i| w[i] += matrix[t][i] }
+      end
+      current_value = [w[t] - matrix[t][t], co[t]]
+      best = [best, current_value].min_by { |a, b| [a, b ? b.size : 0] }
+      co[s].concat(co[t])
+      (0...n).each { |i| matrix[s][i] += matrix[t][i] }
+      (0...n).each { |i| matrix[i][s] = matrix[s][i] }
+      matrix[0][t] = -Float::INFINITY
+    end
+    best
+  end
+
+  def all_distances
+    graph.all_distances
+  end
+  # Dijkstra on an undirected graph
+
+  def shortest_path(from, to)
+    near = Hash.new { |hash, key| hash[key] = [] }
+    edges.each do |a, b, weight|
+      near[a] << [b, weight]
+      near[b] << [a, weight]
+    end
+
+    dist   = { from => 0 }
+    parent = {}
+    done   = Set.new
+    queue  = Heap.new { |a, b| a[0] < b[0] }
+    queue << [0, from]
+    while queue.present?
+      cost, node = queue.pop
+      next if done.include?(node)
+      done << node
+      break if node == to
+
+      near[node].each do |other, weight|
+        next if dist[other] && dist[other] <= cost + weight
+        dist[other]   = cost + weight
+        parent[other] = node
+        queue << [cost + weight, other]
+      end
+    end
+    return if !dist[to]
+
+    path = [to]
+    path.unshift(parent[path.first]) while path.first != from
+    GraphPath.new(from, to, dist[to], path)
+  end
+
+  def find_paths(from, to)
+    queue = [[from]]
+    seen  = Set.new
+    paths = Set.new
+    while queue.present?
+      path = queue.shift
+      next if seen.include?(path)
+      seen << path
+      if path.last == to
+        paths << path
+        next
+      end
+      graph[path.last].each do |to|
+        next if path.include?(to)
+        queue << path + [to]
+      end
+    end
+    paths
+  end
+
+  def count_paths(from, to, path = Set.new)
+    @cache ||= {}
+    @cache["#{from}_#{to}"] ||= begin
+      if from == to
+        1
+      else
+        result = 0
+        Array.wrap(graph[from]).each do |node|
+          next if path.include?(node)
+          result += count_paths(node, to, path + [node])
+        end
+        result
+      end
+    end
+  end
+
+  def count_paths_with(from, to, includes)
+    result = []
+    includes.permutation.each do |middles|
+      row = []
+      row << count_paths(from, middles.first)
+      middles.each_cons(2) do |a, b|
+        row << count_paths(a, b)
+      end
+      row << count_paths(middles.last, to)
+      result << row
+    end
+    result.map { _1.reduce(&:*) }.sum
+  end
+end
+
+class Helper
+  def self.top
+    DIR_UP
+  end
+
+  def self.right
+    DIR_RIGHT
+  end
+
+  def self.bottom
+    DIR_DOWN
+  end
+
+  def self.left
+    DIR_LEFT
+  end
+end
+
+DIR_CURRENT    = Vector.new(0, 0)
+DIR_UP         = Vector.new(0, -1)
+DIR_RIGHT      = Vector.new(1, 0)
+DIR_DOWN       = Vector.new(0, 1)
+DIR_LEFT       = Vector.new(-1, 0)
+DIR_RIGHT_DOWN = Vector.new(1, 1)
+DIR_LEFT_UP    = Vector.new(-1, -1)
+DIR_LEFT_DOWN  = Vector.new(-1, 1)
+DIR_RIGHT_UP   = Vector.new(1, -1)
+DIRS_NEXT_LINE = {
+  DIR_RIGHT      => DIR_DOWN,
+  DIR_LEFT       => DIR_UP,
+  DIR_DOWN       => DIR_RIGHT,
+  DIR_UP         => DIR_LEFT,
+  DIR_RIGHT_DOWN => DIR_LEFT_UP,
+  DIR_LEFT_UP    => DIR_RIGHT_DOWN,
+  DIR_LEFT_DOWN  => DIR_RIGHT_UP,
+  DIR_RIGHT_UP   => DIR_LEFT_DOWN,
+}
+DIRS_OPPOSITE = {
+  DIR_RIGHT => DIR_LEFT,
+  DIR_LEFT  => DIR_RIGHT,
+  DIR_UP    => DIR_DOWN,
+  DIR_DOWN  => DIR_UP,
+  DIR_RIGHT_DOWN => DIR_LEFT_UP,
+  DIR_LEFT_UP    => DIR_RIGHT_DOWN,
+  DIR_LEFT_DOWN  => DIR_RIGHT_UP,
+  DIR_RIGHT_UP   => DIR_LEFT_DOWN,
+}
+DIRS_ALPHA = {
+  'U' => DIR_UP,
+  'R' => DIR_RIGHT,
+  'D' => DIR_DOWN,
+  'L' => DIR_LEFT,
+}
+DIRS_STRING = {
+  '^' => DIR_UP,
+  '>' => DIR_RIGHT,
+  'v' => DIR_DOWN,
+  '<' => DIR_LEFT,
+}
+DIRS_STRING_OPPOSITE = {
+  DIR_UP => '^',
+  DIR_RIGHT => '>',
+  DIR_DOWN => 'v',
+  DIR_LEFT => '<',
+}
+DIRS_PLUS = [
+  DIR_UP,
+  DIR_RIGHT,
+  DIR_DOWN,
+  DIR_LEFT,
+]
+DIRS_DIAG = [
+  DIR_RIGHT_DOWN,
+  DIR_LEFT_UP,
+  DIR_LEFT_DOWN,
+  DIR_RIGHT_UP,
+]
+DIRS_ALL = DIRS_PLUS + DIRS_DIAG

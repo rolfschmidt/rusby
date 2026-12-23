@@ -1,0 +1,48 @@
+# Behaviour that differs from Ruby on purpose, plus the built-in `test`.
+class Rules
+  def self.key_is_copied
+    pos = Vector.new(1, 1)
+    map = { pos => 'a' }
+    pos.x = 9
+    map[Vector.new(1, 1)]
+  end
+
+  def self.constant_is_locked
+    DIR_UP.x += 1
+  rescue => e
+    e.class.to_s
+  end
+
+  def self.shared_vector_changes
+    a = Vector.new(0, 1)
+    list = [a, a.clone]
+    a.x += 5
+    list.map(&:to_s)
+  end
+
+  def self.block_shortcut
+    map = "S.#\n..#\n#.E".to_map
+    map.shortest_path(Vector.new(0, 0), Vector.new(2, 2), block: '#')[0]
+  end
+
+  def self.override_operator
+    [1, 2] + 3
+  end
+
+  def self.vectors_in_pcre
+    'pos=3,4 pos=5,6'.scan(/pos=\K\d+(?=,)/).ints
+  end
+end
+
+class Array
+  def +(other)
+    concat([other])
+  end
+end
+
+test Rules.key_is_copied == 'a'
+test Rules.constant_is_locked == 'RuntimeError'
+test Rules.shared_vector_changes == ['5_1', '0_1']
+test Rules.block_shortcut == 5
+test Rules.override_operator == [1, 2, 3]
+test Rules.vectors_in_pcre == [3, 5]

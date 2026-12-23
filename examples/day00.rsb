@@ -1,0 +1,16 @@
+class Day00 < Helper
+  def self.part1
+    100
+  end
+
+  def self.part2
+    part1
+  end
+end
+
+puts Day00.part1
+# puts Day00.part2
+return
+
+test Day00.part1 == 100
+test Day00.part2 == 100
