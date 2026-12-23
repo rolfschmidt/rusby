@@ -172,6 +172,7 @@ Measured before methods became a part of the machine code.
 | `case` with every kind of pattern in machine code, `Math.sqrt` and MD5 without looking for the class by name | 2025/08 1.4 times, 2017/16 1.1 times as fast |
 | `text.chars[i]` without the list of all characters | 2018/02 6.7 times as fast |
 | Integer keys of a hash by position, attributes that hold objects and variables of a class in machine code | 2017/25 and 2018/09 1.3 times as fast |
+| `join` without a copy of the list, `text.chars.ints` without a text for every digit, short texts searched without preparation, `x.name \|\|= v` in machine code | 2015/11 1.7 times, 2018/14 1.4 times, 2019/13 1.3 times as fast |
 | Reference counters and `==` of objects in machine code | 1.3 times as fast in a loop that compares objects |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
 | `BigInt::parse` with 18 digits at once | 2019/11 from 30 s to 3 s |
@@ -206,6 +207,7 @@ Found while comparing, none of them matters for a solution so far:
 - `case x when 1 then ...` has to be written over several lines.
 - A change of a frozen object raises a `RuntimeError`, there is no `FrozenError`.
 - `Comparable === 3` and `Enumerable === []` are false.
+- `"#{5}"` and `[5].join` do not ask an own `Integer#to_s`.
 - `2 & 0.5` calculates instead of raising a `TypeError`.
 - Entries of a `Heap` that are equal come out in another order than from `rb_heap`.
 - `rusby doc NAME | head` ends with a panic (broken pipe).
@@ -217,7 +219,7 @@ Found while comparing, none of them matters for a solution so far:
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt`, `keys.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt`, `keys.txt`, `joins.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

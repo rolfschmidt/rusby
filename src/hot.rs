@@ -11,10 +11,17 @@ use std::rc::Rc;
 pub fn is_hot(n: Id, args: usize) -> bool {
     match args {
         0 => matches!(n.0, s::size | s::length | s::count | s::empty_q | s::present_q | s::blank_q | s::nil_q | s::first | s::last | s::second | s::x | s::y | s::even_q | s::odd_q | s::zero_q | s::positive_q | s::negative_q | s::abs | s::to_i | s::to_s | s::succ | s::pred
-            | s::floor | s::op_neg | s::pop | s::shift | s::sum | s::max | s::min | s::chars | s::keys | s::values | s::ints | s::dup | s::clone | s::begin | s::end | s::left | s::right | s::up | s::down | s::ord),
-        1 => matches!(n.0, s::include_q | s::exclude_q | s::key_q | s::has_key_q | s::manhattan | s::push | s::add | s::delete | s::starts_with_q | s::start_with_q | s::ends_with_q | s::end_with_q | s::is_a_q | s::gcd | s::index | s::to_s),
+            | s::floor | s::op_neg | s::pop | s::shift | s::sum | s::max | s::min | s::chars | s::keys | s::values | s::ints | s::join | s::dup | s::clone | s::begin | s::end | s::left | s::right | s::up | s::down | s::ord),
+        1 => matches!(n.0, s::include_q | s::exclude_q | s::key_q | s::has_key_q | s::manhattan | s::push | s::add | s::delete | s::starts_with_q | s::start_with_q | s::ends_with_q | s::end_with_q | s::is_a_q | s::gcd | s::index | s::to_s | s::join),
         _ => false,
     }
+}
+/// Texts and integers of a list put together. None for everything that may have a `to_s` of its own.
+fn join(l: &[Value], by: &str) -> Option<Value> {
+    let mut n = 0; for x in l { n += match x { Str(t) => t.s.borrow().len(), Int(_) => 20, Nil => 0, _ => return None } + by.len(); }
+    let mut o = String::with_capacity(n + crate::text::FIT + 1);
+    for (i, x) in l.iter().enumerate() { if i > 0 && !by.is_empty() { crate::text::add(&mut o, by); } match x { Str(t) => crate::text::add(&mut o, &t.s.borrow()), Int(i) => crate::builtins::push_int(&mut o, *i), _ => {} } }
+    if o.len() <= crate::text::FIT || o.capacity() > o.len() * 2 { Some(Value::str(&o)) } else { Some(Value::string(o)) }
 }
 fn blank(v: &Value) -> Option<bool> { Some(match v { Nil | Bool(false) => true, Str(s) => { let s = s.s.borrow(); s.is_empty() || s.as_bytes()[0] <= b' ' && s.trim().is_empty() || !s.is_ascii() && s.trim().is_empty() } Arr(a) => a.borrow().is_empty(), Hash(h) | Set(h) => h.m.borrow().len() == 0, Obj(_) | Heap(_) | Enum(_) | Z3(_) => return None, _ => false }) }
 fn len(v: &Value) -> Option<i64> { Some(match v { Arr(a) => a.borrow().len() as i64, Hash(h) | Set(h) => h.m.borrow().len() as i64, Str(s) if s.is_ascii() => s.s.borrow().len() as i64, _ => return None }) }
@@ -31,7 +38,7 @@ fn hot0(i: &Interp, r: &Value, n: u32) -> Option<Value> {
             Int(x) => match n { s::even_q => Bool(x & 1 == 0), s::odd_q => Bool(x & 1 != 0), s::zero_q => Bool(*x == 0), s::positive_q => Bool(*x > 0), s::negative_q => Bool(*x < 0), s::abs => Int(x.checked_abs()?), s::op_neg => Int(x.checked_neg()?), s::to_i | s::floor | s::ord | s::dup | s::clone => Int(*x), s::succ => Int(x.checked_add(1)?), s::pred => Int(x.checked_sub(1)?), s::to_s => crate::builtins::int_text(*x), _ => return None },
             Arr(l) => match n {
                 s::first => l.borrow().first().cloned().unwrap_or(Nil), s::last => l.borrow().last().cloned().unwrap_or(Nil), s::second => l.borrow().get(1).cloned().unwrap_or(Nil), s::pop => l.borrow_mut().pop().unwrap_or(Nil), s::shift => l.borrow_mut().shift().unwrap_or(Nil),
-                s::sum => Int(crate::interp::int_sum(&l.borrow())?),
+                s::join => join(&l.borrow(), "")?, s::sum => Int(crate::interp::int_sum(&l.borrow())?),
                 // texts are read right here, as long as nobody has changed how
                 s::ints => { let l = l.borrow(); if let Some(x @ Str(_)) = l.first() { if i.find(x, Id(s::to_i)).is_some() { return None; } } let mut o = Vec::with_capacity(l.len()); for x in l.iter() { let Str(t) = x else { return None }; o.push(Int(crate::builtins::to_i(&t.s.borrow(), 10)?)); } Value::arr(o) } s::max | s::min => best(&l.borrow(), n == s::max)?, s::dup | s::clone => Value::arr(l.borrow().to_vec()), s::keys => Value::arr((0..l.borrow().len() as i64).map(Int).collect()), _ => return None,
             },
@@ -50,6 +57,7 @@ fn hot1(r: &Value, n: u32, a: &Value) -> Option<Value> {
         Set(h) => match n { s::include_q => Bool(h.m.borrow().has(a)), s::exclude_q => Bool(!h.m.borrow().has(a)), s::add => { h.put(a.clone(), Nil); r.clone() } s::delete => { h.del(a); r.clone() } _ => return None },
         Int(x) => match (n, a) { (s::to_s, Int(b)) if (2..=36).contains(b) => crate::builtins::radix_text(*x, *b), _ => return None },
         Arr(l) => match n {
+            s::join => match a { Str(by) => join(&l.borrow(), &by.s.borrow())?, Nil => join(&l.borrow(), "")?, _ => return None },
             _ if matches!(a, Obj(_)) && n != s::push => return None,
             s::include_q | s::exclude_q => Bool(Value::position(&l.borrow(), a).is_some() == (n == s::include_q)), s::push => { l.borrow_mut().push(a.clone()); r.clone() } s::index => Value::position(&l.borrow(), a).map_or(Nil, |i| Int(i as i64)), _ => return None,
         },

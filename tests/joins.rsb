@@ -1,0 +1,33 @@
+# compared with Ruby: join, digits, short searches, attributes with ||=
+class Tag; def to_s = 'tag'; end
+r = nil
+lists = [[], ['a'], %w[a b c], [1, 'b', nil, 3], [1.5, :s, Tag.new, true], [[1, 2], ['x', [3]]], ['é', 'ü'], ['x' * 20, 'y' * 20], [2**70, -5], (1..30).to_a]
+400.times { |i| r = lists.map { |l| [l.join, l.join(''), l.join(', '), l.join('-' * (i % 3)), l.join(nil)] } }
+p r
+500.times { |i| r = [i.to_s.chars.ints, '9a-3'.chars.ints, ''.chars.ints, (i * 7).to_s.chars.ints.sum, 'é1'.chars.ints, "#{i}".chars.ints.max] }
+p r, (nil.chars.ints rescue $!.class), [1, 2].join.chars.ints
+texts = ['', 'a', 'ab', 'aab', 'abcabc', 'xyzabcxyzab', 'a' * 31, ('a' * 30) + 'b', ('ab' * 16) + 'c', ('a' * 40) + 'bc']
+finds = ['', 'a', 'b', 'ab', 'abc', 'bc', 'aab', 'zab', 'aaab', 'b' * 5, 'a' * 31, 'a' * 32]
+300.times { r = texts.map { |t| finds.map { |f| [t.include?(f), t.index(f), t.rindex(f)] } } }
+p r
+class Box2
+  attr_accessor :a, :b
+  attr_reader :log
+  def initialize; @log = []; end
+  def b=(v); @log << v; @b = v; end
+  def fill(o, v); o.a ||= v; o.b ||= [v]; self.a ||= o.a; o.b << v if o.b.size < 3; [a, o.a, o.b.size]; end
+end
+o = nil
+500.times { |i| o = Box2.new; x = Box2.new; x.a = false if i.odd?; r = [o.fill(x, i), o.fill(x, 1), x.log] }
+p r, o.a, o.b
+500.times { |i| o.a = nil if i % 50 == 0; o.a ||= i; o.a ||= raise }
+p o.a
+def back(n) = n == 0 ? [] : back(n - 1) + [n.to_s].each { |v| v << 'x' }
+400.times { r = back(5) }
+p r.join('|')
+class Array; def join(s = '') = 'mine'; end
+400.times { r = [%w[a b].join, %w[a b].join('x')] }
+p r
+class String; def to_i = 7; end
+400.times { r = '123'.chars.ints }
+p r

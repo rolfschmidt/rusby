@@ -147,6 +147,15 @@ extern "C" fn h_index(it: &Interp, n: &Node, l: &Value, k: &Value) -> Two {
     } }
     it.mark(n); let l = l.clone(); two(it.index(&l, k.clone(), site))
 }
+/// `text.chars.ints`
+extern "C" fn h_digits(it: &Interp, n: &Node, l: &Value) -> Two {
+    let N::Call(c) = &n.k else { unreachable!() }; let Some(Node { k: N::Call(k), .. }) = &c.recv else { unreachable!() };
+    if let (Str(t), false) = (l, it.redef.get()) { if t.is_ascii() && it.core_only(l, k.name, &k.site) && it.core_only(&it.empty, c.name, &c.site) && it.find(l, Id(s::to_i)).is_none() {
+        // a character that is no digit counts as 0, like in `to_i`
+        return two(Ok(Value::arr(t.s.borrow().bytes().map(|b| Int(if b.is_ascii_digit() { (b - b'0') as i64 } else { 0 })).collect())));
+    } }
+    it.mark(n); let l = l.clone(); two(it.send(&l, k.name, &[], None).and_then(|x| it.send(&x, c.name, &[], None)))
+}
 /// `text.chars[i]`
 extern "C" fn h_char(it: &Interp, n: &Node, l: &Value, k: &Value) -> Two {
     let N::Idx(b, site) = &n.k else { unreachable!() }; let N::Call(c) = &b.0.k else { unreachable!() };
@@ -230,10 +239,10 @@ extern "C" fn h_entry(it: &Interp, n: &Node, l: &Value, k: &Value) -> Two {
 extern "C" fn h_ivar(it: &Interp, fr: &Rc<Frame>, s: u64) -> Two { two(Ok(match &fr.self_ { Obj(o) => o.get(Id(s as u32)), x => it.iv_get(x, Id(s as u32)) })) }
 extern "C" fn h_iset(it: &Interp, fr: &Rc<Frame>, s: u64, t: u64, p: u64) -> Two { two(it.iv_set(&fr.self_, Id(s as u32), unsafe { val(t, p) }).map(|_| Nil)) }
 /// `x.name = v`, takes over the value.
-extern "C" fn h_attr_set(it: &Interp, n: &Node, l: &Value, t: u64, p: u64) -> Two { let N::AttrAsgn(b, name, _) = &(if let N::OpAsgn(b, _) = &n.k { &b.0 } else { n }).k else { unreachable!() }; it.mark(n); let l = l.clone(); two(it.attr_set(&l, b, *name, unsafe { val(t, p) }).map(|_| Nil)) }
+extern "C" fn h_attr_set(it: &Interp, n: &Node, l: &Value, t: u64, p: u64) -> Two { let N::AttrAsgn(b, name, _) = &(if let N::OpAsgn(b, _) | N::OrAsgn(b) = &n.k { &b.0 } else { n }).k else { unreachable!() }; it.mark(n); let l = l.clone(); two(it.attr_set(&l, b, *name, unsafe { val(t, p) }).map(|_| Nil)) }
 /// The current value for `x.name op= v`.
 extern "C" fn h_attr(it: &Interp, n: &Node, l: &Value, site: &Site) -> Two {
-    let N::OpAsgn(b, _) = &n.k else { unreachable!() }; let N::AttrAsgn(b, ..) = &b.0.k else { unreachable!() };
+    let (N::OpAsgn(b, _) | N::OrAsgn(b)) = &n.k else { unreachable!() }; let N::AttrAsgn(b, ..) = &b.0.k else { unreachable!() };
     if let Obj(o) = l { match it.find_site(l, b.3, site) { Some(m) => if let MBody::Get(s) = &m.body { return two(Ok(o.get(*s))); }, None => if o.class.has_field(b.3) { return two(Ok(o.get(b.3))); } } }
     it.mark(n); let l = l.clone(); two(it.send(&l, b.3, &[], None))
 }
@@ -430,6 +439,11 @@ impl Jit {
                 self.expr(&b.1); self.count(); let k = self.push(); self.iset(s); self.live -= 1; self.a.load(RAX, RSP, slot(k)); self.a.load(RDX, RSP, slot(k) + 8); self.a.bind(end);
             }
             N::OpAsgn(b, op) if op_of(*op).is_some() && matches!(b.0.k, N::LAsgn(..)) => { let N::LAsgn(d, i, _) = b.0.k else { unreachable!() }; self.bin(n, Some((d, i))); self.count(); self.set(d, i, true); }
+            // `text.chars.ints`: the digits without a text for each of them
+            N::Call(c) if c.name.0 == s::ints && c.hot && c.args.is_empty() && matches!(&c.recv, Some(Node { k: N::Call(k), .. }) if k.name.0 == s::chars && k.recv.is_some() && k.args.is_empty() && !k.safe && matches!(k.blk, BlockArg::None)) => {
+                let Some(Node { k: N::Call(k), .. }) = &c.recv else { unreachable!() }; self.native += 1; let l = self.arg(k.recv.as_ref().unwrap(), true); self.addr(RDX, &l);
+                self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_digits, (&Interp, &Node, &Value))); self.release(&[l]); self.check();
+            }
             // `text.chars[i]` without the list of all characters
             N::Idx(b, _) if matches!(&b.0.k, N::Call(c) if c.name.0 == s::chars && c.recv.is_some() && c.args.is_empty() && !c.safe && matches!(c.blk, BlockArg::None)) => {
                 let N::Call(c) = &b.0.k else { unreachable!() }; self.native += 1; let l = self.arg(c.recv.as_ref().unwrap(), pure_(&b.1)); let k = self.arg(&b.1, true); self.addr(R9, &l); self.a.mov(R8, R9); self.addr(RCX, &k); self.a.mov(RDX, R8);
@@ -601,6 +615,12 @@ impl Jit {
             N::OpAsgn(b, op) if op_of(*op).is_some() && matches!(&b.0.k, N::IdxAsgn(t) if crate::interp::one(&t.1)) => {
                 let (l, k) = self.entry(n, b); self.push(); self.live -= 1; self.bin(n, Some((u16::MAX, 0))); self.back(n, l, k);
             }
+            // `x.name ||= v`
+            N::OrAsgn(b) if matches!(&b.0.k, N::AttrAsgn(_, _, false)) => {
+                let N::AttrAsgn(t, ..) = &b.0.k else { unreachable!() }; self.native += 1; let l = self.arg(&t.0, pure_(&b.1)); let site: &'static Site = Box::leak(Box::default()); let (set, end) = (self.a.label(), self.a.label());
+                self.addr(RDX, &l); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.imm(RCX, site as *const Site as i64); self.a.call(f!(h_attr, (&Interp, &Node, &Value, &Site))); self.check(); self.jump(false, set);
+                let live = self.live; self.release(std::slice::from_ref(&l)); self.a.jmp(end); self.live = live; self.a.bind(set); self.expr(&b.1); self.attr_put(n, l); self.a.bind(end);
+            }
             N::OrAsgn(b) if matches!(&b.0.k, N::IdxAsgn(t) if crate::interp::one(&t.1)) => {
                 let (l, k) = self.entry(n, b); let (set, end) = (self.a.label(), self.a.label()); self.jump(false, set);
                 let live = self.live; self.release(&[Arg::Slot(k)]); if let Arg::Slot(_) = l { self.release(std::slice::from_ref(&l)); } self.a.jmp(end);
@@ -681,7 +701,7 @@ impl Jit {
     }
     /// Gives rax and rdx to an attribute of `l`.
     fn attr_put(&mut self, n: &Node, l: Arg) {
-        let N::AttrAsgn(b, ..) = &(if let N::OpAsgn(b, _) = &n.k { &b.0 } else { n }).k else { unreachable!() }; let (long, end) = (self.a.label(), self.a.label()); let y = self.y;
+        let N::AttrAsgn(b, ..) = &(if let N::OpAsgn(b, _) | N::OrAsgn(b) = &n.k { &b.0 } else { n }).k else { unreachable!() }; let (long, end) = (self.a.label(), self.a.label()); let y = self.y;
         let ((class, ver), (s, pos)) = (b.2.key.get(), b.2.field.get());
         if s != 0 && ver == unsafe { &*self.it }.ver.get() {
             // a plain attribute, as it was seen here before

@@ -10,10 +10,16 @@ unsafe fn probe(h: *const u8, k: &[__m256i; 3], o: &[usize; 3]) -> u32 {
 }
 fn keys(n: &[u8]) -> ([__m256i; 3], [usize; 3]) { let o = [0, n.len() / 2, n.len() - 1]; (o.map(|i| unsafe { _mm256_set1_epi8(n[i] as i8) }), o) }
 
+/// The same for a short text, a few places need no preparation.
+#[inline] fn few(h: &[u8], n: &[u8], starts: usize) -> Option<usize> {
+    let (first, last) = (n[0], n[n.len() - 1]); let end = &h[n.len() - 1..];
+    for i in 0..starts { if h[i] == first && end[i] == last && (n.len() < 3 || h[i + 1..i + n.len() - 1] == n[1..n.len() - 1]) { return Some(i); } }
+    None
+}
 /// Position of the first match.
 pub fn find(h: &str, n: &str) -> Option<usize> {
     let (h, n) = (h.as_bytes(), n.as_bytes()); if n.is_empty() { return Some(0); } if n.len() > h.len() { return None; }
-    let starts = h.len() - n.len() + 1; let (k, o) = keys(n); let mut i = 0;
+    let starts = h.len() - n.len() + 1; let mut i = 0; if starts < 32 { return few(h, n, starts); } let (k, o) = keys(n);
     while i + 32 <= starts {
         // the last probe reads up to i + n.len() - 1 + 32 <= h.len()
         let mut m = unsafe { probe(h.as_ptr().add(i), &k, &o) };

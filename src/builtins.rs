@@ -34,7 +34,7 @@ pub fn to_i(s: &str, base: u32) -> Option<i64> {
 /// Appends an integer, two digits at a time.
 /// Text of a single character.
 #[inline] fn char_text(c: char) -> Value { let mut b = [0; 4]; let v: &str = c.encode_utf8(&mut b); if v.len() == 1 { Value::ascii(v) } else { Value::str(v) } }
-fn push_int(o: &mut String, i: i64) { digits(i, |t| crate::text::add(o, t)) }
+pub fn push_int(o: &mut String, i: i64) { digits(i, |t| crate::text::add(o, t)) }
 pub fn int_text(i: i64) -> Value { digits(i, |t| Value::ascii(t)) }
 fn digits<T>(i: i64, f: impl FnOnce(&str) -> T) -> T {
     const D: [u8; 200] = { let mut d = [0; 200]; let mut i = 0; while i < 100 { d[i * 2] = b'0' + (i / 10) as u8; d[i * 2 + 1] = b'0' + (i % 10) as u8; i += 1; } d };

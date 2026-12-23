@@ -179,6 +179,9 @@ impl Interp {
     #[inline] fn keep(m: &Method, e: Rc<Env>) {
         // a block must not stay alive because of the frame that waits for the next call
         if let Some(f) = &mut *m.frame.borrow_mut() { if f.block.is_some() { if let Some(x) = Rc::get_mut(f) { x.block = None; } } }
+        Self::store(m, e);
+    }
+    #[inline(always)] fn store(m: &Method, e: Rc<Env>) {
         if Rc::strong_count(&e) == 1 { e.reset(); let mut l = m.env.borrow_mut(); if l.len() < 64 { l.push(e); } } }
     #[inline(always)] fn run_code(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Res { from_raw(self.run_code_raw(m, c, r, env, fr)) }
     #[inline(never)] fn run_code_raw(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Raw { to_raw(self.run_code_body(m, c, r, env, fr)) }
@@ -508,7 +511,7 @@ impl Interp {
         let MBody::Code(code) = &m.body else { unreachable!() }; let l = code.params.slots.as_ref().unwrap();
         let new = Self::vars(m, code); for (i, x) in l.iter().zip(a) { new.set(*i as usize, std::mem::replace(x, Nil)); }
         if line < SYSTEM { self.line.set(line); } self.exact.set(false);
-        let nf = self.frame(m, code, recv, &[], None); let r = self.run_code_body(m, code, recv, &new, nf); Self::keep(m, new); r
+        let nf = self.frame(m, code, recv, &[], None); let r = self.run_code_body(m, code, recv, &new, nf); Self::store(m, new); r
     }
     /// A call whose receiver and arguments are ready, for machine code. The arguments are gone afterwards.
     pub fn call_vals(&self, c: &Call, line: u32, env: E, fr: F, recv: &Value, a: &mut [Value]) -> Res {
