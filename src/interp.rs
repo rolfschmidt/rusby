@@ -424,7 +424,7 @@ impl Interp {
                     [x] => { let a = [self.eval(x, env, fr)?]; self.exact.set(false); if line < SYSTEM { self.line.set(line); } self.core_call(recv, c.name, &a, b.as_ref()) }
                     l => { let a = self.args(l, env, fr)?; self.exact.set(false); if line < SYSTEM { self.line.set(line); } self.core_call(recv, c.name, &a, b.as_ref()) }
                 };
-                return end_break(r, b.as_ref());
+                return end_break(r, Self::own_block(b.as_ref(), fr));
             }
             if let Some(m) = found {
                 if let (MBody::Get(s), Obj(o), true) = (&m.body, recv, c.args.is_empty()) { return Ok(o.get(*s)); }
@@ -438,7 +438,7 @@ impl Interp {
                     self.exact.set(false); if line < SYSTEM { self.line.set(line); }
                     let nf = self.frame(&m, code, recv, &[], b.as_ref());
                     let r = self.run_code(&m, code, recv, &new, nf); Self::keep(&m, new);
-                    return end_break(r, b.as_ref());
+                    return end_break(r, Self::own_block(b.as_ref(), fr));
                 } } }
             }
             match &c.args[..] {
@@ -448,8 +448,10 @@ impl Interp {
                 l => { let a = self.args(l, env, fr)?; self.dispatch(c, recv, &a, b.as_ref(), fr) }
             }
         } else if let Some(r) = self.kw_call(c, recv, b.as_ref(), env, fr)? { r } else { let a = self.args(&c.args, env, fr)?; self.dispatch(c, recv, &a, b.as_ref(), fr) };
-        end_break(res, b.as_ref())
+        end_break(res, Self::own_block(b.as_ref(), fr))
     }
+    /// A `break` ends the call that the block was written at. A block that a method only hands on (`&block`) does not belong here.
+    #[inline(always)] fn own_block<'a>(b: Option<&'a Rc<ProcT>>, fr: F) -> Option<&'a Rc<ProcT>> { match (b, &fr.block) { (Some(b), Some(x)) if Rc::ptr_eq(b, x) => None, (b, _) => b } }
     /// Like `call_vals` if the method is known already.
     pub fn call_known(&self, m: &Rc<Method>, line: u32, recv: &Value, a: &mut [Value]) -> Res {
         let MBody::Code(code) = &m.body else { unreachable!() }; let l = code.params.slots.as_ref().unwrap();
