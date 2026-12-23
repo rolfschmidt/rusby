@@ -81,6 +81,68 @@ Two things keep the processor from waiting, do not undo them:
 
 Measure with `perf` before adding another one.
 
+## Speed notes
+
+Where to go on. Keep this section up to date after every round: add what helped, remove what is solved. In the long run every
+single part should be faster than in Ruby.
+
+### State
+
+December 2026: 4.0 times as fast as Ruby 4.0.10 over all years, 2.0 times as fast as Ruby with YJIT before the JIT was added
+(not measured again since). `bench.sh` in `rusby-benchmark` prints the current numbers.
+
+### Where Ruby is still faster
+
+| What | rusby | Ruby | Ruby with YJIT | Seen in |
+| --- | --- | --- | --- | --- |
+| Call of a method with a block, `yield` | 50 ns | 46 ns | 16 ns | |
+| Call with keyword arguments | 43 ns | 40 ns | 13 ns | 2024/22, `pos?` in 2023/14 |
+| Call of a small method | 18-25 ns | 26-28 ns | 11 ns | 2022/15, 2022/19 |
+| Recursion (`fib`) | 16 ns | 14 ns | below 5 ns | |
+| Empty block of `each`, `map` | 11-13 ns | 18-32 ns | 1-10 ns | everywhere |
+| `BigDecimal` | | | | 2023/24, 0.5 s |
+| Regex and text conversion | | | | 2024/13, 2024/03, 2015/12 |
+| Parts of a few milliseconds | | | | loading and the first runs before the JIT starts |
+
+Still over a minute, in Ruby too: 2018/11 part 2 (sums of many list slices).
+
+### Where the time goes
+
+Measured over all days with the JIT, most of it is no longer the interpreter: dropping values 7 %, search in hash tables 6 %
+plus hashing 2 % and comparing 3 %, machine code itself 5 %, the functions it calls (`h_hot`, `h_index`, `h_call`) 10 %,
+iterators and block calls 10 %. The rest is spread over many core functions.
+
+### What helped most
+
+| Change | Effect |
+| --- | --- |
+| `Value` as two whole words, results in registers (`Raw`) | basic operations twice as fast, the processor had waited at every copy |
+| JIT | days 1.2 to 2 times as fast, `while` loops 5 times |
+| Copied hashes share their content | 2023/23 part 1 from 18 s to 0.4 s, together with counting `keys` without a list |
+| Small methods calculated in place | 2022/15 from 24 s to 17 s |
+| Search in texts with SIMD | 2024/09 from 11 s to 3 s |
+| `BigInt::parse` with 18 digits at once | 2019/11 from 30 s to 3 s |
+| Index by position for vector keys, last hit in a hash | maps and sets of positions, repeated keys |
+| `delete_at` and `shift` move the shorter side | 2018/05 from 4.6 s to 1.2 s |
+
+### Ideas
+
+- Machine code calls machine code directly: today every call goes through `h_call`, `call_ready`, `frame` and `run_code`.
+- Blocks of `each`, `times` and `map` as a part of the machine code around them, without a call per round.
+- Keyword arguments in `call_ready`, their slots are known when the code is translated.
+- Remember the kind of a variable while translating, so integers are not checked again at every step.
+- Fewer reference counts: a value that only moves from one variable to another does not need any.
+- Strings of a few bytes directly inside of the value, without an allocation.
+
+### How to measure
+
+- One day: `perf record -e cpu-clock:u -F 299 rusby 2022/day19`, then `perf report --no-children`. Build with
+  `CARGO_PROFILE_RELEASE_DEBUG=1` to see names. Do not use `-g`, it does not work here.
+- Single instructions that take very long are mostly a load that waits for a store of another size.
+- Compare two binaries directly and alternately, best of three. The times of a whole run vary by about 10 %, more if a game is
+  running.
+- An answer that only comes from a profile is a guess. Measure before and after every change.
+
 ## Checks
 
 ```bash
