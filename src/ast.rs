@@ -37,7 +37,8 @@ pub enum N {
     Begin { body: Box<Node>, rescues: Vec<(Vec<Node>, Option<Box<Node>>, Node)>, els: Option<Box<Node>>, ens: Option<Box<Node>> },
     Break(Option<Box<Node>>, bool), Next(Option<Box<Node>>, bool), Return(Option<Box<Node>>), Redo, Retry,
     Def(bool, Id, Rc<Code>), Class(Id, Option<Box<Node>>, Rc<Code>, bool), SClass(Rc<Code>),
-    Lambda(Rc<Code>), Test(Box<(Node, Node)>, String),
+    Lambda(Rc<Code>), /// Text for `eval` and the local variables it can see
+    Eval(Box<Node>, Vec<(String, u16, u16)>), Test(Box<(Node, Node)>, String),
 }
 
 pub enum PT { Slot(u16), Nested(Vec<PT>), Rest(Option<u16>) }

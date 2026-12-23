@@ -13,7 +13,7 @@ pub const CORE: &[(&str, &str)] = &[("Object", ""), ("NilClass", "Object"), ("Tr
     ("Class", "Object"), ("Heap", "Object"), ("Enumerator", "Object"), ("MatchData", "Object"), ("Map", "Hash"), ("Struct", "Object"),
     ("Exception", "Object"), ("StandardError", "Exception"), ("RuntimeError", "StandardError"), ("ArgumentError", "StandardError"), ("NameError", "StandardError"), ("NoMethodError", "NameError"), ("TypeError", "StandardError"),
     ("ZeroDivisionError", "StandardError"), ("IndexError", "StandardError"), ("KeyError", "IndexError"), ("StopIteration", "IndexError"), ("RangeError", "StandardError"), ("SyntaxError", "Exception"), ("NotImplementedError", "Exception"),
-    ("Kernel", "+"), ("Comparable", "+"), ("Enumerable", "+"), ("Math", "+"), ("Parallel", "+"), ("Marshal", "+"), ("File", "+"), ("Time", "+"), ("Process", "+"), ("Module", "Object"), ("Digest", "+"), ("ENV", "+"), ("Z3", "+"), ("Z3::Expr", "Object")];
+    ("Kernel", "+"), ("Comparable", "+"), ("Enumerable", "+"), ("Math", "+"), ("Parallel", "+"), ("Marshal", "+"), ("File", "+"), ("Time", "Object"), ("Process", "+"), ("Module", "Object"), ("Digest", "+"), ("ENV", "+"), ("JSON", "+"), ("BigDecimal", "Numeric"), ("Z3", "+"), ("Z3::Expr", "Object")];
 pub mod k { pub const NIL: usize = 1; pub const TRUE: usize = 2; pub const FALSE: usize = 3; pub const INT: usize = 5; pub const FLOAT: usize = 6; pub const SYM: usize = 7; pub const STR: usize = 8;
     pub const ARR: usize = 9; pub const HASH: usize = 10; pub const SET: usize = 11; pub const VEC: usize = 12; pub const RANGE: usize = 13; pub const PROC: usize = 14; pub const REGEX: usize = 15; pub const CLASS: usize = 16;
     pub const HEAP: usize = 17; pub const ENUM: usize = 18; pub const MATCH: usize = 19; pub const MAP: usize = 20; pub const STRUCT: usize = 21; pub const EXC: usize = 22; }
@@ -26,6 +26,8 @@ pub struct Interp {
     pub files: RefCell<FxMap<Value, Value>>, pub main: Value, pub tests: Cell<u32>, pub depth: Cell<u32>, pub loaded: RefCell<Vec<PathBuf>>, pub cur_file: RefCell<PathBuf>,
     /// Name and text of all script files, for error messages
     pub sources: RefCell<Vec<(String, String)>>, pub names: RefCell<std::collections::HashSet<String>>, exact: Cell<bool>, empty: Value,
+    /// Code of `eval` texts, together with the place that called it
+    evals: RefCell<FxMap<(usize, String), Rc<Code>>>,
 }
 
 fn new_class(id: u32, name: Id, sup: Option<Rc<ClassT>>, module: bool, outer: Option<Rc<ClassT>>) -> Rc<ClassT> {
@@ -51,7 +53,7 @@ impl Interp {
         kc("Z3", "Solver", Class(new_class(901, intern("Z3::Solver"), None, false, None))); kc("Z3", "Optimize", Class(new_class(902, intern("Z3::Optimize"), None, false, None)));
         let main = Obj(Rc::new(ObjT { class: core[0].clone(), iv: Default::default() }));
         Interp { ver: Cell::new(1), ids: Cell::new(1000), line: Cell::new(0), core, globals: Default::default(), redef: Cell::new(false), mcache: Default::default(), last: RefCell::new(Nil), script: script.clone(), test_input: Cell::new(false), part2: Cell::new(false),
-            stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script), sources: Default::default(), names: Default::default(), exact: Cell::new(false), empty: Value::arr(vec![]) }
+            stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script), sources: Default::default(), names: Default::default(), exact: Cell::new(false), empty: Value::arr(vec![]), evals: Default::default() }
     }
     pub fn id(&self) -> u32 { let i = self.ids.get() + 1; self.ids.set(i); i }
     pub fn bump(&self) { self.ver.set(self.ver.get() + 1); self.mcache.borrow_mut().clear(); }
@@ -75,7 +77,7 @@ impl Interp {
     // ---- classes and methods
     pub fn class_of(&self, v: &Value) -> &Rc<ClassT> {
         let i = match v { Nil => k::NIL, Bool(true) => k::TRUE, Bool(false) => k::FALSE, Int(_) | Big(_) => k::INT, Float(_) => k::FLOAT, Sym(_) => k::SYM, Str(_) => k::STR, Arr(_) => k::ARR, Hash(h) => if h.grid { k::MAP } else { k::HASH }, Set(_) => k::SET, Vec2(_) => k::VEC,
-            Range(_) => k::RANGE, Proc(_) => k::PROC, Regex(_) => k::REGEX, Obj(o) => { let p: *const Rc<ClassT> = &o.class; return unsafe { &*p }; } Class(_) => k::CLASS, Heap(_) => k::HEAP, Enum(_) => k::ENUM, Match(_) => k::MATCH, Z3(_) => CORE.len() - 1 };
+            Range(_) => k::RANGE, Proc(_) => k::PROC, Regex(_) => k::REGEX, Obj(o) => { let p: *const Rc<ClassT> = &o.class; return unsafe { &*p }; } Class(_) => k::CLASS, Heap(_) => k::HEAP, Enum(_) => k::ENUM, Match(_) => k::MATCH, Z3(_) => CORE.len() - 1, Dec(_) => CORE.iter().position(|c| c.0 == "BigDecimal").unwrap() };
         &self.core[i]
     }
     pub fn mro(&self, c: &Rc<ClassT>, out: &mut Vec<Rc<ClassT>>) { out.push(c.clone()); for i in c.incs.borrow().iter().rev() { self.mro(i, out); } if let Some(s) = &c.sup { self.mro(s, out); } }
@@ -344,10 +346,13 @@ impl Interp {
     #[inline] fn shortcut(&self, c: &Call, rn: &Node, env: E, fr: F) -> Res<Option<Value>> {
         if self.redef.get() || !matches!(c.blk, BlockArg::None) { return Ok(None); }
         match (&rn.k, c.name.0) {
-            (N::Idx(b, site), s::size | s::length) if matches!(b.1.k, N::Range(..)) => {
+            (N::Idx(b, site), s::size | s::length | s::sum) if matches!(b.1.k, N::Range(..)) => {
                 if self.find_site(&self.empty, c.name, &c.site).is_some() { return Ok(None); }
                 let l = self.eval(&b.0, env, fr)?; let q = self.eval(&b.1, env, fr)?;
-                if let (Arr(l), Range(q)) = (&l, &q) { let n = l.borrow().len() as i64; if let Some((_, w)) = self.span(q, n)? { return Ok(Some(Int(w))); } }
+                if let (Arr(l), Range(q)) = (&l, &q) { let n = l.borrow().len() as i64; if let Some((i, w)) = self.span(q, n)? {
+                    if c.name.0 != s::sum { return Ok(Some(Int(w))); }
+                    if let Some(t) = int_sum(&l.borrow()[i as usize..(i + w) as usize]) { return Ok(Some(Int(t))); }
+                } }
                 let v = self.index(&l, q, site)?; self.send(&v, c.name, &[], None).map(Some)
             }
             _ => Ok(None),
@@ -747,6 +752,10 @@ impl Interp {
                 self.class_body(&cls, body, true)
             }
             N::SClass(body) => { let Class(c) = &fr.self_ else { return self.err("TypeError", "class << self is only supported in classes") }; self.class_body(c, body, false) }
+            N::Eval(t, vars) => {
+                let t = self.eval(t, env, fr)?; let Str(t) = &t else { return self.err("TypeError", "eval needs a text") }; let t = t.s.borrow().clone();
+                self.run_eval(&t, &fr.self_, &fr.cref, vars, Some(env), true)
+            }
             N::Test(b, src) => self.run_test(&b.0, &b.1, src, env, fr),
             _ => unreachable!("handled in eval"),
         }
@@ -756,6 +765,8 @@ impl Interp {
         self.eval(&body.body, &Env::new(body.nslots, None), &fr)
     }
     fn run_test(&self, l: &Node, r: &Node, src: &str, env: E, fr: F) -> Res {
+        // a file that is only used by another one does not run its tests
+        if *self.cur_file.borrow() != self.script { return Ok(Nil); }
         let want = self.eval(r, env, fr)?;
         let t = std::time::Instant::now();
         let got = self.eval(l, env, fr)?;
@@ -798,9 +809,26 @@ impl Interp {
             Err(e) => { let x = self.exc("SyntaxError", crate::errors::syntax(name.unwrap_or("eval"), src, &e)); if let Obj(o) = &x { o.set(intern("rendered"), Bool(name.is_some())); } return Err(Box::new(Ctrl::Raise(x))); }
         };
         let fr = Rc::new(Frame { self_: me.clone(), cref: cref.clone(), block: None, id: self.id(), meth: None, args: vec![], public_def: true });
-        let r = end_return(self.eval(&c.body, &Env::new(c.nslots, None), &fr), fr.id);
+        end_return(self.eval(&c.body, &Env::new(c.nslots, None), &fr), fr.id)
+    }
+    /// Runs text that sees the variables around it. Without `public_def` methods belong to the receiver itself.
+    pub fn run_eval(&self, src: &str, me: &Value, cref: &Rc<ClassT>, vars: &[(String, u16, u16)], env: Option<&Rc<Env>>, public_def: bool) -> Res {
+        let key = (vars.as_ptr() as usize, src.to_string());
+        let known = self.evals.borrow().get(&key).cloned();
+        let c = match known { Some(c) => c, None => match crate::parser::parse_with(src, SYSTEM, vars) {
+            Ok(p) => { let c = Rc::new(p.code); let mut l = self.evals.borrow_mut(); if l.len() > 10_000 { l.clear(); } l.insert(key, c.clone()); c }
+            Err(e) => return self.err("SyntaxError", crate::errors::syntax("eval", src, &e)),
+        } };
+        let new = Env::new(c.nslots, None);
+        let find = |d: u16| { let mut e = env.unwrap(); for _ in 0..d { e = e.parent.as_ref().unwrap(); } e };
+        for (n, (_, d, i)) in vars.iter().enumerate() { new.set(n, find(*d).get(*i as usize)); }
+        let fr = Rc::new(Frame { self_: me.clone(), cref: cref.clone(), block: None, id: self.id(), meth: None, args: vec![], public_def });
+        let r = end_return(self.eval(&c.body, &new, &fr), fr.id);
+        for (n, (_, d, i)) in vars.iter().enumerate() { find(*d).set(*i as usize, new.get(n)); }
         r
     }
     pub fn make_class(&self, name: Id, sup: Rc<ClassT>) -> Rc<ClassT> { new_class(self.id(), name, Some(sup), false, None) }
 }
+/// Sum of a list that only has plain integers.
+pub fn int_sum(l: &[Value]) -> Option<i64> { let mut t = 0i64; for x in l { let Int(x) = x else { return None }; t = t.checked_add(*x)?; } Some(t) }
 #[allow(non_snake_case)] #[inline(always)] pub fn Sym2(i: u32) -> Id { crate::value::Id(i) }

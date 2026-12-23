@@ -1,7 +1,7 @@
 #[global_allocator]
 static POOL: alloc::Pool = alloc::Pool;
 
-mod alloc; mod ast; mod bigint; mod builtins; mod convert; mod doc; mod errors; mod input; mod intloop; mod interp; mod lexer; mod parallel; mod parser; mod regex; mod value; mod z3;
+mod alloc; mod ast; mod bigint; mod builtins; mod convert; mod decimal; mod doc; mod errors; mod input; mod intloop; mod json; mod interp; mod lexer; mod parallel; mod parser; mod regex; mod value; mod z3;
 use std::io::Write;
 use std::path::PathBuf;
 use value::Ctrl;
@@ -14,6 +14,7 @@ fn main() {
     let h = std::thread::Builder::new().stack_size(if cfg!(windows) { 1 << 30 } else { 4 << 30 }).spawn(run).unwrap();
     std::process::exit(h.join().unwrap_or(101));
 }
+fn same(a: &std::path::Path, b: &std::path::Path) -> bool { a.canonicalize().ok().zip(b.canonicalize().ok()).map_or(false, |(a, b)| a == b) }
 fn read(f: &str) -> Result<String, i32> { std::fs::read_to_string(f).map(|t| t.replace("\r\n", "\n")).map_err(|e| { eprintln!("{f}: {e}"); 2 }) }
 /// Runs several scripts or whole folders one after the other, each in its own process. A failure does not stop the rest.
 fn run_all(args: &[&str]) -> i32 {
@@ -74,8 +75,8 @@ fn run() -> i32 {
     }));
     let mut r = i.run(PRELUDE, None, &main, &i.core[0]);
     if r.is_ok() {
-        // an own helper next to the script or one level up extends the core
-        for h in ["helper.rsb", "../helper.rsb"] { let p = i.script.parent().unwrap_or(std::path::Path::new("")).join(h); if path != "-e" && p.is_file() && r.is_ok() { if let Ok(t) = read(&p.to_string_lossy()) { r = i.run(&t, Some(&p.to_string_lossy()), &main, &i.core[0]); } break; } }
+        // helper files extend the core, first the one for all years, then the one next to the script
+        for h in ["../helper.rsb", "helper.rsb"] { let p = i.script.parent().unwrap_or(std::path::Path::new("")).join(h); if path != "-e" && p.is_file() && r.is_ok() && !same(&p, &i.script) { if let Ok(t) = read(&p.to_string_lossy()) { *i.cur_file.borrow_mut() = p.clone(); r = i.run(&t, Some(&p.to_string_lossy()), &main, &i.core[0]); *i.cur_file.borrow_mut() = i.script.clone(); } } }
     }
     let r = r.and_then(|_| i.run(&code, Some(&path), &main, &i.core[0]));
     let _ = i.out.borrow_mut().flush();

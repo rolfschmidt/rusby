@@ -17,11 +17,14 @@ type R<X = Node> = Result<X, Box<Oops>>;
 
 /// Parses a whole file or an `eval` string. `hi` marks line numbers of the prelude.
 pub struct Parsed { pub code: Code, pub names: HashSet<String> }
-pub fn parse(src: &str, hi: u32) -> Result<Parsed, Vec<Box<Oops>>> {
+pub fn parse(src: &str, hi: u32) -> Result<Parsed, Vec<Box<Oops>>> { parse_with(src, hi, &[]) }
+/// `vars` are known variables, they get the first slots.
+pub fn parse_with(src: &str, hi: u32, vars: &[(String, u16, u16)]) -> Result<Parsed, Vec<Box<Oops>>> {
     let mut lx = Lexer::new(src);
     let toks = lx.tokens(false).map_err(|e| vec![e])?;
     let mut p = Parser { toks, p: 0, scopes: vec![], no_do: false, loops: vec![false], stmt_start: usize::MAX, src: Rc::new(lx.src), hi, names: HashSet::new(), open: vec![], suspect: None, class_level: 0, errors: vec![] };
     p.push(false, true);
+    for v in vars { p.local(&v.0); }
     let r = p.stmts(&[]).and_then(|b| if p.is(&T::Eof) { Ok(b) } else { p.unexpected() });
     match r {
         Ok(body) if p.errors.is_empty() => { let sc = p.scopes.pop().unwrap(); Ok(Parsed { code: Code { params: Params::default(), body, nslots: sc.vars.len(), zsuper: false, leaf: false }, names: p.names }) }
@@ -637,6 +640,17 @@ impl Parser {
                 return Ok(Node { line, k: N::Test(b, src.trim().to_string()) });
             }
             return self.fail(line, "a test needs the form `test call == expected`");
+        }
+        if name == "eval" {
+            let n = self.call_rest(None, &name, false, line)?;
+            let N::Call(mut c) = n.k else { return Ok(n) };
+            if c.args.len() != 1 || !c.simple { return Ok(Node { line, k: N::Call(c) }); }
+            let mut vars: Vec<(String, u16, u16)> = vec![];
+            for (d, sc) in self.scopes.iter().rev().enumerate() {
+                for (i, v) in sc.vars.iter().enumerate() { if v.0.starts_with(|c: char| c.is_alphabetic() || c == '_') && !vars.iter().any(|x| x.0 == v.0) { vars.push((v.0.clone(), d as u16, i as u16)); } }
+                if !sc.block { break; }
+            }
+            return Ok(Node { line, k: N::Eval(Box::new(c.args.pop().unwrap()), vars) });
         }
         self.call_rest(None, &name, false, line)
     }

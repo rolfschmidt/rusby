@@ -99,6 +99,7 @@ impl Interp {
             Obj(x) => { o.push(13); class(o, &x.class)?; let l = x.iv.borrow(); word(o, l.len() as u64); for (k, y) in l.iter() { text(o, &k.str()); self.pack(y, ids, o, depth + 1)?; } }
             Class(c) => { o.push(14); class(o, c)?; }
             Big(b) => { o.push(15); text(o, &b.text(10)); }
+            Dec(d) => { o.push(16); text(o, &d.text()); }
             _ => return self.err("TypeError", format!("Parallel: {} cannot be returned from the block", self.class_of(v).name.str())),
         }
         Ok(())
@@ -114,6 +115,7 @@ impl Interp {
             11 => { let (x, y) = (self.unpack(d, p), self.unpack(d, p)); Value::vec2(Num::of(&x).unwrap(), Num::of(&y).unwrap()) }
             12 => { let ex = d[*p] == 1; *p += 1; let a = self.unpack(d, p); let b = self.unpack(d, p); Range(Rc::new((a, b, ex))) }
             13 => { let c = class(p); let n = num(d, p); let iv = (0..n).map(|_| { let k = intern(&text(p)); (k, self.unpack(d, p)) }).collect(); Obj(Rc::new(ObjT { class: c, iv: std::cell::RefCell::new(iv) })) }
+            16 => crate::decimal::Decimal::parse(&text(p)).map_or(Nil, |d| Dec(Rc::new(d))),
             15 => crate::bigint::BigInt::parse(&text(p), 10).map_or(Nil, |b| b.value()),
             _ => Class(class(p)),
         }

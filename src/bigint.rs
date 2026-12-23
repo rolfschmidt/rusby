@@ -137,6 +137,12 @@ impl BigInt {
         if neg { let mut c = 1u64; for x in d.iter_mut() { c += !*x as u64; *x = c as u32; c >>= 32; } }
         BigInt::new(neg, d)
     }
+    /// Cuts off zeros at the decimal end and counts them.
+    pub fn strip_zeros(&self) -> (BigInt, i64) {
+        let mut d = self.d.clone(); let mut n = 0;
+        for (by, k) in [(1_000_000_000, 9), (10, 1)] { while !d.is_empty() { let (q, r) = div_small(&d, by); if r != 0 { break; } d = q; n += k; } }
+        (BigInt { neg: self.neg, d }, n)
+    }
     fn sqrt(&self) -> BigInt { if self.d.is_empty() { return self.clone(); } let mut x = BigInt::new(false, shl_mag(&[1], self.bits() / 2 + 1)); loop { let y = x.add(&self.divmod(&x).0).shift(-1); if y.cmp(&x) != Ordering::Less { return x; } x = y; } }
 }
 impl PartialOrd for BigInt { fn partial_cmp(&self, o: &BigInt) -> Option<Ordering> { Some(self.cmp(o)) } }
@@ -145,7 +151,7 @@ impl Ord for BigInt { fn cmp(&self, o: &BigInt) -> Ordering { match (self.neg, o
 /// Integer value as big number, None for everything that is no integer.
 pub fn big(v: &Value) -> Option<BigInt> { match v { Int(i) => Some(BigInt::from_i128(*i as i128)), Big(b) => Some((**b).clone()), _ => None } }
 /// Any number as float.
-pub fn float(v: &Value) -> Option<f64> { match v { Int(i) => Some(*i as f64), Float(f) => Some(*f), Big(b) => Some(b.f()), _ => None } }
+pub fn float(v: &Value) -> Option<f64> { match v { Int(i) => Some(*i as f64), Float(f) => Some(*f), Big(b) => Some(b.f()), Dec(d) => Some(d.f()), _ => None } }
 
 impl Interp {
     /// Calculation with integers that are too big, or whose result is.

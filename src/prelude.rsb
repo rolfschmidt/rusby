@@ -731,6 +731,9 @@ class Graph
   end
 
   def minimum_cut
+    fast = matrix.minimum_cut
+    return fast if fast
+
     best = [Float::INFINITY, []]
     n = matrix.length
     co = Array.new(n) { |i| [i] }
@@ -969,4 +972,71 @@ class Array
 
     self[y][x]
   end
+end
+
+class BigDecimal
+  def to_vec
+    Vector.new(self, self)
+  end
+
+  def to_vec3
+    Vector3.new(self, self, self)
+  end
+end
+
+INT_MIN = -(2**62)
+INT_MAX = 2**62 - 1
+
+# Points in time in UTC, `epoch` are the seconds since 1970
+class Time
+  attr_reader :epoch
+
+  def self.at(seconds)
+    time = now
+    time.instance_variable_set('@epoch', seconds.to_f)
+    time
+  end
+
+  # days since 1970, http://howardhinnant.github.io/date_algorithms.html
+  def self.utc(year, month = 1, day = 1, hour = 0, min = 0, sec = 0)
+    y    = month <= 2 ? year - 1 : year
+    era  = y / 400
+    yoe  = y - era * 400
+    doy  = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+    days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+    at(((days * 24 + hour) * 60 + min) * 60 + sec)
+  end
+
+  def self.parse(text)
+    date = text.match(/(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/)
+    raise ArgumentError, "no time information in #{text.inspect}" if !date
+
+    utc(*date.captures.map(&:to_i))
+  end
+
+  def date
+    z   = (epoch / 86400).floor + 719468
+    era = z / 146097
+    doe = z - era * 146097
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    mp  = (5 * doy + 2) / 153
+    m   = mp < 10 ? mp + 3 : mp - 9
+    [yoe + era * 400 + (m <= 2 ? 1 : 0), m, doy - (153 * mp + 2) / 5 + 1]
+  end
+
+  def year = date[0]
+  def month = date[1]
+  def day = date[2]
+  def hour = (epoch / 3600).floor % 24
+  def min = (epoch / 60).floor % 60
+  def sec = epoch.floor % 60
+  def to_f = epoch
+  def to_i = epoch.floor
+  def -(other) = other.is_a?(Time) ? epoch - other.epoch : Time.at(epoch - other)
+  def +(seconds) = Time.at(epoch + seconds)
+  def <=>(other) = epoch <=> other.epoch
+  def ==(other) = other.is_a?(Time) && epoch == other.epoch
+  def to_s = format('%04d-%02d-%02d %02d:%02d:%02d UTC', *date, hour, min, sec)
+  def inspect = to_s
 end

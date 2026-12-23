@@ -82,7 +82,7 @@ test Day09.part1 == 8126432078
 ## Custom helpers
 
 Every class is open, the built-in ones too. Shared methods belong into `helper.rsb`, which is loaded
-automatically from the folder of the script or the one above.
+automatically from the folder above the script and from its own folder.
 
 ```ruby
 class String
