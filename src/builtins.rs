@@ -25,6 +25,12 @@ fn to_int(s: &str, base: u32) -> Value {
     BigInt::parse(&t[..n], base).map_or(Int(0), |b| b.value())
 }
 pub fn to_i(s: &str, base: u32) -> Option<i64> {
+    // up to 18 digits with nothing special around them
+    if base == 10 {
+        let b = s.as_bytes(); let neg = b.first() == Some(&b'-'); let from = neg as usize; let mut n = 0i64; let mut i = from;
+        while i < b.len() && i < from + 19 { let d = b[i].wrapping_sub(b'0'); if d > 9 { break; } n = n.wrapping_mul(10).wrapping_add(d as i64); i += 1; }
+        if i > from && i <= from + 18 && b.get(i) != Some(&b'_') { return Some(if neg { -n } else { n }); }
+    }
     let t = s.trim_start(); let (neg, mut t) = match t.strip_prefix('-') { Some(r) => (true, r), None => (false, t.strip_prefix('+').unwrap_or(t)) };
     if base == 16 { t = t.strip_prefix("0x").unwrap_or(t); } if base == 2 { t = t.strip_prefix("0b").unwrap_or(t); }
     let mut n: i64 = 0;
@@ -185,6 +191,11 @@ impl Interp {
     fn sort(&self, l: &mut [Value], b: Blk) -> Res<()> {
         let mut e = None;
         if b.is_none() && l.iter().all(|x| matches!(x, Int(_))) { l.sort_by_key(|x| if let Int(i) = x { *i } else { 0 }); return Ok(()); }
+        if b.is_none() && l.len() > 1 && l.len() <= 24 {
+            // a few short texts as numbers, so the texts themselves are only looked at once
+            let mut k = [0u64; 24]; let mut n = 0; for x in l.iter() { let Str(t) = x else { break }; let Some(o) = t.s.borrow().order() else { break }; k[n] = o; n += 1; }
+            if n == l.len() { for i in 1..n { let mut j = i; while j > 0 && k[j - 1] > k[j] { k.swap(j - 1, j); l.swap(j - 1, j); j -= 1; } } return Ok(()); }
+        }
         if b.is_none() && l.iter().all(|x| matches!(x, Str(_))) { l.sort_by(|x, y| if let (Str(x), Str(y)) = (x, y) { x.s.borrow().cmp(&y.s.borrow()) } else { Ordering::Equal }); return Ok(()); }
         l.sort_by(|x, y| { if e.is_some() { return Ordering::Equal; } let r = match b { Some(b) => self.call(b, &[x.clone(), y.clone()]).and_then(|v| self.cmp(&v, &Int(0))), None => self.cmp(x, y) }; r.unwrap_or_else(|x| { e = Some(x); Ordering::Equal }) });
         match e { Some(e) => Err(e), None => Ok(()) }
@@ -531,24 +542,24 @@ impl Interp {
         if b.is_none() && matches!(nm, s::each | s::map | s::flat_map | s::collect | s::select | s::filter | s::reject | s::each_with_index | s::each_index | s::each_slice | s::each_cons | s::group_by | s::partition | s::sort_by | s::filter_map | s::times | s::find_index | s::combination | s::permutation | s::each_entry | s::reverse_each | s::max_by | s::min_by | s::chunk_while | s::slice_when | s::cycle | s::each_key | s::each_pair | s::each_value | s::map_x | s::find | s::detect | s::sum_by) && !(nm == s::find_index && !a.is_empty()) { return self.enumtr(r, n, a); }
         if let (Arr(l), s::sum, None, true) = (r, nm, b, a.is_empty()) { if let Some(t) = crate::interp::int_sum(&l.borrow()) { ok!(Int(t)); } }
         macro_rules! each { ($x:ident, $y:ident, $e:expr) => { self.iter(r, &mut |$x, $y| { $e })? }; }
-        let test = |x: &Value, y: &Option<Value>| -> Res<bool> { match (b, a.get(0)) { (_, Some(p)) => self.case_eq(p, &pair(x.clone(), y.clone())), (Some(b), _) => Ok(self.call_item(b, x.clone(), y.clone())?.truthy()), _ => Ok(y.is_some() || x.truthy()) } };
+        let env = RefCell::new(None); let test = |x: Value, y: Option<Value>| -> Res<bool> { match (b, a.get(0)) { (_, Some(p)) => self.case_eq(p, &pair(x, y)), (Some(b), _) => Ok(self.item(b, &mut env.borrow_mut(), x, y)?.truthy()), _ => Ok(y.is_some() || x.truthy()) } };
         ok!(match nm {
             s::each | s::each_entry | s::each_pair => { let b = b.unwrap(); each!(x, y, { self.run_item(b, x, y)?; Ok(true) }); r.clone() }
             s::to_a | s::entries | s::force => Value::arr(self.to_vec(r)?), s::to_set => Value::set_of(self.to_vec(r)?), s::lazy => r.clone(),
-            s::map | s::collect => { let b = b.unwrap(); let mut o = vec![]; each!(x, y, { o.push(self.call_item(b, x, y)?); Ok(true) }); Value::arr(o) }
+            s::map | s::collect => { let b = b.unwrap(); let mut env = None; let mut o = vec![]; each!(x, y, { o.push(self.item(b, &mut env, x, y)?); Ok(true) }); Value::arr(o) }
             s::flat_map => { let b = b.unwrap(); let mut o = vec![]; each!(x, y, { match self.call_item(b, x, y)? { Arr(l) => o.extend(l.borrow().iter().cloned()), v => o.push(v) } Ok(true) }); Value::arr(o) }
-            s::filter_map => { let b = b.unwrap(); let mut o = vec![]; each!(x, y, { let v = self.call_item(b, x, y)?; if v.truthy() { o.push(v); } Ok(true) }); Value::arr(o) }
+            s::filter_map => { let b = b.unwrap(); let mut env = None; let mut o = vec![]; each!(x, y, { let v = self.item(b, &mut env, x, y)?; if v.truthy() { o.push(v); } Ok(true) }); Value::arr(o) }
             s::each_with_index => { let b = b.unwrap(); let mut i = 0; each!(x, y, { self.run_block(b, &[pair(x, y), Int(i)])?; i += 1; Ok(true) }); r.clone() }
             s::each_with_object => { let b = self.need(b)?; each!(x, y, { self.call(b, &[pair(x, y), a[0].clone()])?; Ok(true) }); a[0].clone() }
-            s::select | s::filter | s::reject => { let b = b.unwrap(); let mut o = vec![]; each!(x, y, { if self.call_item(b, x.clone(), y.clone())?.truthy() != (nm == s::reject) { o.push(pair(x, y)); } Ok(true) }); Value::arr(o) }
+            s::select | s::filter | s::reject => { let b = b.unwrap(); let mut env = None; let mut o = vec![]; each!(x, y, { if self.item(b, &mut env, x.clone(), y.clone())?.truthy() != (nm == s::reject) { o.push(pair(x, y)); } Ok(true) }); Value::arr(o) }
             s::partition => { let b = b.unwrap(); let (mut p, mut q) = (vec![], vec![]); each!(x, y, { if self.call_item(b, x.clone(), y.clone())?.truthy() { p.push(pair(x, y)) } else { q.push(pair(x, y)) } Ok(true) }); Value::arr(vec![Value::arr(p), Value::arr(q)]) }
-            s::find | s::detect => { let b = b.unwrap(); let mut o = Nil; each!(x, y, { if self.call_item(b, x.clone(), y.clone())?.truthy() { o = pair(x, y); return Ok(false); } Ok(true) }); o }
+            s::find | s::detect => { let b = b.unwrap(); let mut env = None; let mut o = Nil; each!(x, y, { if self.item(b, &mut env, x.clone(), y.clone())?.truthy() { o = pair(x, y); return Ok(false); } Ok(true) }); o }
             s::grep | s::grep_v => { let mut o = vec![]; each!(x, y, { let v = pair(x, y); if self.case_eq(&a[0], &v)? == (nm == s::grep) { o.push(match b { Some(b) => self.call1(b, v)?, None => v }); } Ok(true) }); Value::arr(o) }
             s::find_index | s::index => { let (mut i, mut f) = (0, false); each!(x, y, { f = match a.get(0) { Some(q) => self.eq(&pair(x, y), q)?, None => self.call_item(self.need(b)?, x, y)?.truthy() }; if f { return Ok(false); } i += 1; Ok(true) }); if f { Int(i) } else { Nil } }
-            s::any_q | s::many_q => { let mut c = 0; let lim = if nm == s::any_q { 1 } else { 2 }; each!(x, y, { if test(&x, &y)? { c += 1; } Ok(c < lim) }); Bool(c >= lim) }
-            s::all_q => { let mut h = true; each!(x, y, { h = test(&x, &y)?; Ok(h) }); Bool(h) } s::none_q => { let mut h = true; each!(x, y, { h = !test(&x, &y)?; Ok(h) }); Bool(h) } s::one_q => { let mut c = 0; each!(x, y, { if test(&x, &y)? { c += 1; } Ok(c < 2) }); Bool(c == 1) }
-            s::count => { let mut c = 0; each!(x, y, { if match (a.get(0), b) { (Some(q), _) => self.eq(&pair(x, y), q)?, (_, Some(b)) => self.call_item(b, x, y)?.truthy(), _ => true } { c += 1; } Ok(true) }); Int(c) }
-            s::sum => { let mut t = a.get(0).cloned().unwrap_or(Int(0)); each!(x, y, { let v = match b { Some(b) => self.call_item(b, x, y)?, None => pair(x, y) }; t = self.add(&t, &v)?; Ok(true) }); t }
+            s::any_q | s::many_q => { let mut c = 0; let lim = if nm == s::any_q { 1 } else { 2 }; each!(x, y, { if test(x, y)? { c += 1; } Ok(c < lim) }); Bool(c >= lim) }
+            s::all_q => { let mut h = true; each!(x, y, { h = test(x, y)?; Ok(h) }); Bool(h) } s::none_q => { let mut h = true; each!(x, y, { h = !test(x, y)?; Ok(h) }); Bool(h) } s::one_q => { let mut c = 0; each!(x, y, { if test(x, y)? { c += 1; } Ok(c < 2) }); Bool(c == 1) }
+            s::count => { let mut env = None; let mut c = 0; each!(x, y, { if match (a.get(0), b) { (Some(q), _) => self.eq(&pair(x, y), q)?, (_, Some(b)) => self.item(b, &mut env, x, y)?.truthy(), _ => true } { c += 1; } Ok(true) }); Int(c) }
+            s::sum => { let mut env = None; let mut t = a.get(0).cloned().unwrap_or(Int(0)); each!(x, y, { let v = match b { Some(b) => self.item(b, &mut env, x, y)?, None => pair(x, y) }; t = self.add(&t, &v)?; Ok(true) }); t }
             s::inject | s::reduce => {
                 let (mut acc, f) = match a { [x, f] => (Some(x.clone()), Some(f.clone())), [x] if b.is_some() => (Some(x.clone()), None), [f] => (None, Some(f.clone())), _ => (None, None) };
                 let f = match f { Some(f) => Some(intern(&self.strg(Some(&f))?)), None => None };
@@ -583,7 +594,7 @@ impl Interp {
             s::take => return self.enumer(r, Sym2(s::first), a, b), s::drop => Value::arr(self.to_vec(r)?.into_iter().skip(self.int(a.get(0))? as usize).collect()),
             s::take_while => { let b = self.need(b)?; let mut o = vec![]; each!(x, y, { if !self.call_item(b, x.clone(), y.clone())?.truthy() { return Ok(false); } o.push(pair(x, y)); Ok(true) }); Value::arr(o) } s::drop_while => { let b = self.need(b)?; let (mut o, mut d) = (vec![], true); each!(x, y, { if d && self.call_item(b, x.clone(), y.clone())?.truthy() { return Ok(true); } d = false; o.push(pair(x, y)); Ok(true) }); Value::arr(o) }
             s::include_q | s::member_q => { let mut h = false; each!(x, y, { h = self.eq(&pair(x, y), &a[0])?; Ok(!h) }); Bool(h) } s::exclude_q => Bool(!self.send(r, Sym2(s::include_q), a, None)?.truthy()),
-            s::each_slice | s::each_cons => { let c = self.int(a.get(0))? as usize; if c == 0 { return self.err("ArgumentError", "invalid size"); } let l = self.to_vec(r)?; let b = b.unwrap(); if nm == s::each_slice { for w in l.chunks(c) { self.call1(b, Value::arr(w.to_vec()))?; } } else { for w in l.windows(c) { if c == 2 && b.takes_two() { self.call(b, w)?; } else { self.call1(b, Value::arr(w.to_vec()))?; } } } r.clone() }
+            s::each_slice | s::each_cons => { let c = self.int(a.get(0))? as usize; if c == 0 { return self.err("ArgumentError", "invalid size"); } let l = self.to_vec(r)?; let b = b.unwrap(); let mut env = None; if nm == s::each_slice { for w in l.chunks(c) { self.item(b, &mut env, Value::arr(w.to_vec()), None)?; } } else { for w in l.windows(c) { if c == 2 && b.takes_two() { self.call(b, w)?; } else { self.item(b, &mut env, Value::arr(w.to_vec()), None)?; } } } r.clone() }
             s::in_groups_of => { let c = self.int(a.get(0))? as usize; let mut o = vec![]; for w in self.to_vec(r)?.chunks(c) { let mut w = w.to_vec(); if !matches!(a.get(1), Some(Bool(false))) { w.resize(c, a.get(1).cloned().unwrap_or(Nil)); } o.push(Value::arr(w)); } Value::arr(o) }
             s::reverse_each => { let b = b.unwrap(); let l = self.to_vec(r)?; for x in l.into_iter().rev() { self.call1(b, x)?; } r.clone() }
             s::chunk_while | s::slice_when => { let b = b.unwrap(); let mut o: Vec<Vec<Value>> = vec![]; for x in self.to_vec(r)? { let j = match o.last() { Some(l) => self.call(b, &[l.last().unwrap().clone(), x.clone()])?.truthy() == (nm == s::chunk_while), None => false }; if j { o.last_mut().unwrap().push(x) } else { o.push(vec![x]) } } Value::arr(o.into_iter().map(Value::arr).collect()) }

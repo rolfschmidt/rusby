@@ -30,6 +30,8 @@ impl Text {
     /// Long texts that differ mostly do so at the start, at the end or in the middle, that is cheaper than to compare all of them.
     #[inline] fn same_long(&self, o: &Text) -> bool { let n = self.w[1] as usize; let f = |t: &Text, i: usize| unsafe { ((t.w[0] as *const u8).add(i) as *const u64).read_unaligned() }; [n - 8, n / 2, n / 4, 0].iter().all(|i| f(self, *i) == f(o, *i)) && **self == **o }
     /// The words of a short text, they are different for different texts.
+    /// A number that sorts like the text, for up to 7 bytes: the first byte is the highest one, the length decides between equal ones.
+    #[inline(always)] pub fn order(&self) -> Option<u64> { let n = self.len(); if self.is_long() || n > 7 { None } else { Some(self.w[0].swap_bytes() | n as u64) } }
     #[inline(always)] pub fn short(&self) -> Option<[u64; 3]> { if self.is_long() { None } else { Some(self.w) } }
 }
 impl PartialEq for Text { fn eq(&self, o: &Text) -> bool { self.same(o) } }
@@ -39,6 +41,8 @@ impl PartialOrd for Text { fn partial_cmp(&self, o: &Text) -> Option<std::cmp::O
 impl Ord for Text { #[inline] fn cmp(&self, o: &Text) -> std::cmp::Ordering { if self.is_long() || o.is_long() { return (**self).cmp(&**o); } let f = |t: &Text| t.w.map(|x| x.swap_bytes()); f(self).cmp(&f(o)) } }
 /// Adds a text to one that is put together. Short ones without calling the C library.
 #[inline(always)] pub fn add(o: &mut String, x: &str) { let n = x.len(); if n > FIT { o.push_str(x); return; } unsafe { let v = o.as_mut_vec(); v.reserve(FIT + 1); let k = v.len(); put(x.as_ptr(), v.as_mut_ptr().add(k), n); v.set_len(k + n); } }
+/// Adds a text of up to 23 bytes to a buffer with enough room behind it.
+#[inline(always)] pub fn add_to(b: &mut [u8; 72], n: &mut usize, x: &str) { if x.len() <= FIT && *n <= 48 { unsafe { put(x.as_ptr(), b.as_mut_ptr().add(*n), x.len()); } *n += x.len(); } }
 /// Copies up to 23 bytes without calling the C library.
 #[inline(always)] unsafe fn put(p: *const u8, q: *mut u8, n: usize) {
     if n >= 8 { if n > 16 { (q.add(8) as *mut u64).write_unaligned((p.add(8) as *const u64).read_unaligned()); } (q as *mut u64).write_unaligned((p as *const u64).read_unaligned()); (q.add(n - 8) as *mut u64).write_unaligned((p.add(n - 8) as *const u64).read_unaligned()); }

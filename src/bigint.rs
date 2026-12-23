@@ -89,7 +89,14 @@ impl BigInt {
             let s: Vec<u8> = s.bytes().filter(|c| *c != b'_').collect(); if !s.iter().all(|c| c.is_ascii_digit()) { return None; }
             let mut l: Vec<u64> = Vec::with_capacity(s.len() / 19 + 1); let first = s.len() % 18; let num = |c: &[u8]| c.iter().fold(0u64, |n, d| n * 10 + (d - b'0') as u64);
             if first > 0 { l.push(num(&s[..first])); }
-            for c in s[first..].chunks(18) { let mut c = num(c) as u128; for x in l.iter_mut() { c += *x as u128 * 1_000_000_000_000_000_000; *x = c as u64; c >>= 64; } if c > 0 { l.push(c as u64); } }
+            // four times 18 digits in one go: every step only waits for the one before at the same place, so the processor works on all of them at once
+            let rest = &s[first..]; let single = rest.len() % 72;
+            for c in rest[..single].chunks(18) { let mut c = num(c) as u128; for x in l.iter_mut() { c += *x as u128 * 1_000_000_000_000_000_000; *x = c as u64; c >>= 64; } if c > 0 { l.push(c as u64); } }
+            for g in rest[single..].chunks(72) {
+                let mut c = [num(&g[..18]), num(&g[18..36]), num(&g[36..54]), num(&g[54..])]; l.extend([0; 4]);
+                for x in l.iter_mut() { let mut v = *x; for q in c.iter_mut() { let t = v as u128 * 1_000_000_000_000_000_000 + *q as u128; v = t as u64; *q = (t >> 64) as u64; } *x = v; }
+                while l.last() == Some(&0) { l.pop(); }
+            }
             return Some(BigInt::new(neg, l.iter().flat_map(|x| [*x as u32, (*x >> 32) as u32]).collect()));
         }
         let mut d: Vec<u32> = vec![]; let mut any = false;

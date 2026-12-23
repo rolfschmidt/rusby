@@ -19,6 +19,12 @@ pub fn is_hot(n: Id, args: usize) -> bool {
 /// Texts and integers of a list put together. None for everything that may have a `to_s` of its own.
 fn join(l: &[Value], by: &str) -> Option<Value> {
     let mut n = 0; for x in l { n += match x { Str(t) => t.s.borrow().len(), Int(_) => 20, Nil => 0, _ => return None } + by.len(); }
+    if n <= 48 && by.len() <= crate::text::FIT && l.iter().all(|x| !matches!(x, Str(t) if t.s.borrow().len() > crate::text::FIT)) {
+        // short ones without memory in between
+        let mut b = [0u8; 72]; let mut k = 0;
+        for (i, x) in l.iter().enumerate() { if i > 0 && !by.is_empty() { crate::text::add_to(&mut b, &mut k, by); } match x { Str(t) => crate::text::add_to(&mut b, &mut k, &t.s.borrow()), Int(i) => crate::builtins::digits(*i, |t| crate::text::add_to(&mut b, &mut k, t)), _ => {} } }
+        return Some(Value::str(unsafe { std::str::from_utf8_unchecked(&b[..k]) }));
+    }
     let mut o = String::with_capacity(n + crate::text::FIT + 1);
     for (i, x) in l.iter().enumerate() { if i > 0 && !by.is_empty() { crate::text::add(&mut o, by); } match x { Str(t) => crate::text::add(&mut o, &t.s.borrow()), Int(i) => crate::builtins::push_int(&mut o, *i), _ => {} } }
     if o.len() <= crate::text::FIT || o.capacity() > o.len() * 2 { Some(Value::str(&o)) } else { Some(Value::string(o)) }

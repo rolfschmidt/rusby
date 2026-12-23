@@ -73,6 +73,7 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - A method without blocks reuses its call frame, arguments go straight into its variables.
 - `number.to_s[-1]` and `number.to_s(2)[-16..]` make a text only of the digits that are asked for (`h_digit`).
 - `hash[:name]` and `hash['name']` remember at every place in the script where the key was the last time (`h_key`).
+- Memory comes in pages of 2 MB as soon as a script needs more than a little (`src/alloc.rs`).
 - `shortest_path` copies the path only for a `skip_on` that reads `path` or `seen`.
 
 The JIT (`src/jit.rs`) translates code after 300 runs. Integers, conditions, local variables, list
@@ -178,6 +179,8 @@ Measured before methods became a part of the machine code.
 | Integer keys of a hash by position, attributes that hold objects and variables of a class in machine code | 2017/25 and 2018/09 1.3 times as fast |
 | `join` without a copy of the list, `text.chars.ints` without a text for every digit, short texts searched without preparation, `x.name \|\|= v` in machine code | 2015/11 1.7 times, 2018/14 1.4 times, 2019/13 1.3 times as fast |
 | Variables of blocks far outside looked up once per loop, `list[i][j]` without a reference for the list in between | 2015/15 1.4 times, 2022/14 1.3 times, 2023/14 1.2 times as fast |
+| Pages of 2 MB instead of 4 KB for scripts that use much memory | 2024/22 1.2 times, 2015/20 1.17 times, 2022/16 1.08 times as fast |
+| `BigInt::parse` with 72 digits in one go, `to_i` of short numbers byte by byte | 2019/11 1.2 times as fast |
 | Sums of slices as a subtraction in machine code | 2018/11 3.5 times as fast, about 6.7 s less |
 | Digits of a number without the whole text, fixed keys of a hash remembered per place, `sort_by`, `min_by`, `max_by`, `group_by` and `uniq` keep the variables of their block (`item`) | 2017/15 1.9 times as fast, small loops 1.7 to 4 times |
 | Methods started straight from machine code | 2024/07 and 2022/24 1.1 times as fast |
@@ -197,6 +200,7 @@ Measured before methods became a part of the machine code.
 - Kinds that the JIT remembers instead of checking them again: measured with a version that leaves out every check of a kind that always goes the same way in
   that very run, so nothing real can be better. 4.8 % fewer cycles over 68 days, 2.2 % for the days of the factor. 2023/22, 2022/15 and 2018/11 1.2 times as fast,
   most days nothing. Keeping integers in registers across statements was not part of it.
+- Growing big blocks with `mremap`: it splits the huge pages, copying them is faster.
 - Time in the kernel: 11 s over all days, more than half of it in 2025/12, which runs in parallel.
 - Asking for the entries of a list a few rounds ahead (`prefetcht0`): 2022/20 1.1 times as fast, but 2022/15 16 % and others 3 to 8 % slower.
 - MD5 with all rounds written out: only a few percent, every step waits for the one before.
@@ -211,7 +215,6 @@ the 342 parts take 80 % of the time. Several of them mostly wait for the memory 
 - Methods with a block as a part of the caller, and calls with a block without a new `ProcT`.
 - Iterators such as `each_slice`, `each_cons`, `sort_by` and `map.with_index` as a part of the code.
 - `hash[:name] = v` could remember the position like `hash[:name]` does.
-- `BigInt::parse` for thousands of digits, it is quadratic (2019/11).
 
 ### How to measure
 
@@ -234,6 +237,8 @@ Found while comparing, none of them matters for a solution so far:
 - `"#{5}"` and `[5].join` do not ask an own `Integer#to_s`.
 - Endless recursion raises a `StandardError`, there is no `SystemStackError`.
 - `String#sum` is missing.
+- `freeze` of a list has no effect.
+- `'1__0'.to_i` is 10 and `'_1'.to_i` is 1, Ruby stops at such an underscore.
 - Sorting integers never asks an own `Integer#<=>`.
 - Core methods ignore arguments that are too many, `'x'.to_s(2)` raises no error.
 - `2 & 0.5` calculates instead of raising a `TypeError`.
@@ -247,7 +252,7 @@ Found while comparing, none of them matters for a solution so far:
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt`, `keys.txt`, `joins.txt`, `nested.txt`, `direct.txt`, `digits.txt`, `slices.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt`, `keys.txt`, `joins.txt`, `nested.txt`, `direct.txt`, `digits.txt`, `slices.txt`, `windows.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

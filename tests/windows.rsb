@@ -1,0 +1,51 @@
+# compared with Ruby: windows of a list with a block, numbers from texts, sorted texts, texts as entries of a list
+r = nil
+l = (0..20).map { |i| (i * 7) % 11 }
+w = %w[abc bcd xyz aab zzz]
+400.times { |i| r = [l.each_cons(3).any? { |v| v.sum > 20 + i % 9 }, l.each_cons(2).all? { |v| v[0] != v[1] }, l.each_cons(2).none? { |v| v.sum == 3 }, l.each_cons(2).count { |v| v[1] > v[0] }, l.each_slice(4).map { |v| v.sum }, l.each_slice(3).select { |v| v.sum.even? }, l.each_cons(4).find { |v| v.sum > 20 }, l.each_cons(3).sum { |v| v.max }, l.each_slice(5).filter_map { |v| v.first if v.size == 5 }, l.each_slice(5).one? { |v| v.size < 5 }, w.each_cons(2).any? { |v| 'abcbcd'.include?(v.join('')) }] }
+p r
+p l.each_cons(2).map { |a, b| b - a }, l.each_slice(3).any? { |a, b, c| c.nil? }, l.each_cons(2).count { |a, b| a < b }, l.each_with_index.any? { |v, i| v == i }, l.each_with_index.map { |v, i| v * i }.sum, l.each_with_index.count { |v, i| v == i }
+p l.each_cons(30).any? { |v| v }, l.each_slice(30).count { |v| v }, [].each_cons(2).all? { |v| false }, l.each_cons(2).any?, [nil, false].any?, [nil, 1].one?, [[1, 2]].any?([1, 2]), l.count(3), l.any?(5..6)
+p (l.each_cons(0).any? { |v| v } rescue $!.class), l.each_cons(2).any? { |v| break :out if v.sum > 9; false }, l.each_slice(2).map { |v| next 0 if v.size < 2; v.sum }
+def early(l) = l.each_cons(2).any? { |v| return v if v.sum == 11; false }
+p early(l), early([1])
+# a block that keeps its list or its variables, or changes the list
+kept = []; p l.each_cons(2).any? { |v| kept << v; kept.size > 3 }, kept
+f = l.first(3).each_cons(2).map { |v| s = v.sum; -> { s += 1 } }; p f.map(&:call), f.map(&:call)
+p l.first(6).each_slice(2).map { |v| v << 9; v }, l.first(6), l.each_slice(2).all? { |v| v.clear; true }, l
+def nested(l) = l.each_cons(2).any? { |v| v.sum > 3 && l.each_cons(3).count { |u| u.sum > v.sum } > 5 }
+p nested(l), [3, 1, 2].each_cons(2).any? { |v| t ||= v; t[0] == 1 }
+o = []; [1, 2, 3, 4].each_cons(2) { |v| o << v }; [1, 2, 3].each_slice(2) { |v| o << v }; [1, 2, 3].each_cons(2) { |a, b| o << a + b }; p o
+p((l.each_cons(2).any? { |v| v.nope } rescue $!.class), ({ a: 1, b: 2 }.any? { |k, v| v > 1 }), { a: 1 }.all? { |x| x.is_a?(Array) }, { a: 1, b: 2 }.sum { |k, v| v }, { a: 1 }.count { |k, v| v == 1 }, (1..5).each_slice(2).map { |v| v }, (1..4).each_cons(2).any? { |a, b| a * b == 12 })
+
+# numbers from texts
+t = ['0', '7', '-7', '+7', '-', '', '+', '--5', '12abc', ' 42', "\n-42 ", '1_000', '12_3x', '999999999999999999', '1000000000000000000', '9223372036854775807', '9223372036854775808', '-9223372036854775808', '-9223372036854775809', '000000000000000000000000012', '3.7', '1e5', '0x1f', "5\u00e9", "\u00e95", '18446744073709551616', '- 5', '123456789012345678_9']
+400.times { r = t.map(&:to_i) }
+p r, '0b101'.to_i(2), 'ff'.to_i(16), '777'.to_i(8), 'zz'.to_i(36), '12'.to_i(2)
+[17, 18, 19, 20, 35, 36, 37, 40, 41, 54, 71, 72, 73, 89, 90, 91, 108, 144, 145, 163, 500, 1000, 2345].each do |n|
+  a = (0...n).map { |i| (i * i * 7 + i / 3 + 1) % 10 }.join; b = '9' * n; c = '1' + '0' * n; z = '0' * n + '123456789012345678901'
+  p [n, a.to_i.to_s == a, b.to_i + 1 == 10**n, c.to_i == 10**n, z.to_i, ('-' + a).to_i == -a.to_i, a.to_i % 1_000_003, a.to_i % (2**64), (a + 'x5').to_i == a.to_i, (a[0, 5] + '_' + a[5..]).to_i == a.to_i]
+end
+
+# sorted texts
+s = ['b', 'a', '', 'ab', 'aa', 'abcdefg', 'abcdefgh', 'abcdef', 'B', "\u00fc", "\u00e9", 'zz', 'a', '10', '9', '1']
+400.times { |i| r = [s.sort, s.reject { |x| x.size > 7 }.sort, s.first(i % 6).sort, s.sort.reverse == s.sort { |a, b| b <=> a }] }
+p r, %w[c a b].sort, ['a'].sort, [].sort, %w[b a].sort { |a, b| b <=> a }, (['a', 1].sort rescue $!.class), (['a', nil].sort rescue $!.class), %w[pear fig apple].max, %w[pear fig apple].minmax
+u = %w[b a b a]; v = u.sort; v[0] << 'x'; p u, v, u.map(&:object_id).uniq.size
+u = %w[d c b a]; u.sort!; p u, 1200.times.map { |i| ((i * 7919) % 1201).to_s }.sort.first(5)
+
+# texts and lists as entries that get a new value
+def put(m, y, x, v) = m[y][x] = v
+m = (0..4).map { |y| (0..4).map { |x| "#{x}#{y}" } }; same = 'same'; o = m[2][2]
+600.times { |i| put(m, i % 5, i % 4, i.even? ? same : "t#{i}"); put(m, 1, 4, [i]); put(m, 0, 4, i % 3 == 0 ? nil : { i => 1 }) }
+p m, same, o
+a = [same, same]; 400.times { |i| a[i % 2] = a[(i + 1) % 2]; a[0] = a[0] }; p a, same, a[0].equal?(same)
+h = { 'k' => 'old' }; 400.times { |i| h['k'] = "v#{i}"; h[:n] = h['k'] }; p h
+q = %w[a b]; b = q[0]; 400.times { q[0] = q[1] }; p q, b, (put([[]], 0, 3, 'x')), (put([1], 0, 0, 1) rescue $!.class)
+
+# many and big blocks of memory: lists that grow and shrink, tables, texts
+big = []; 300_000.times { |i| big << i }; big2 = big.map { |v| v.to_s }; p big.sum, big2.size, big2[299_999], big.size
+50_000.times { big.pop }; 400_000.times { |i| big << [i] }; p big.size, big.last, big[250_000]
+t = {}; 200_000.times { |i| t["k#{i}"] = i }; 100_000.times { |i| t.delete("k#{i * 2}") }; p t.size, t['k1'], t['k2'], t.values.sum
+s = +''; 300_000.times { |i| s << 'abcdefghij' }; p s.size, s[2_999_990..], s.count('a'); z = Array.new(1_000_000) { 0 }; z[999_999] = 5; p z.sum, Array.new(700_000, nil).compact.size
+j = [%w[a b].join, %w[a b].join('-'), ['a' * 23, 'b' * 23].join, ['a' * 24, 'b'].join, ['x', 1, nil, -5].join(', '), [2**62, 2**62].join('-'), ['ä', 'ö'].join('ü'), [].join, ['', ''].join(''), %w[a b c].join('-' * 30), [1, [2, [3]]].join(',')]; p j, j.map(&:size)

@@ -745,7 +745,9 @@ impl Jit {
     /// `l[k] = v` with the key in slot k and the value in rax and rdx. The slot is empty afterwards.
     fn put(&mut self, n: &Node, l: &Arg, k: usize) {
         let (long, end) = (self.a.label(), self.a.label()); self.a.mov(R9, RDX); self.addr(RDX, l); self.a.lea(RCX, RSP, slot(k));
-        self.place_of(RDX, RCX, long); self.a.cmp_mem(RDI, self.y.sums, 0); self.a.jcc(JNE, long); self.a.cmp_mem(R8, 0, PLAIN); self.a.jcc(JA, long); self.a.store(R8, 0, RAX); self.a.store(R8, 8, R9); self.nil(); self.a.jmp(end);
+        self.place_of(RDX, RCX, long); self.a.cmp_mem(RDI, self.y.sums, 0); self.a.jcc(JNE, long);
+        // the old value is given back, the long way does it for the last reference
+        let plain = self.a.label(); self.a.cmp_mem(R8, 0, PLAIN); self.a.jcc(JBE, plain); self.a.load(RSI, R8, 8); self.a.cmp_mem(RSI, 0, 1); self.a.jcc(JBE, long); self.a.rm(0xff, 1, RSI, 0); self.a.bind(plain); self.a.store(R8, 0, RAX); self.a.store(R8, 8, R9); self.nil(); self.a.jmp(end);
         self.a.bind(long); self.a.mov(R8, RAX); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_put, (&Interp, &Node, &Value, *mut Value, u64, u64))); self.a.bind(end);
     }
     /// Loads an attribute of the object whose pointer is in rdi, into rax and rdx.
