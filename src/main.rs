@@ -11,6 +11,7 @@ const USAGE: &str = "usage: rusby FILE            run a script, the ending .rsb 
 
 fn main() {
     const _: () = assert!(std::mem::size_of::<value::Value>() == 16 && std::mem::size_of::<value::Res>() == 16 && std::mem::size_of::<Option<value::Value>>() == 16);
+    assert!(value::Value::count_works(), "this Rust version stores reference counters differently");
     debug_assert!(matches!(unsafe { std::mem::transmute::<[u64; 2], value::Value>([0, 0]) }, value::Value::Nil));
     // deep recursion is common in puzzles, so the interpreter gets its own big stack
     let h = std::thread::Builder::new().stack_size(if cfg!(windows) { 1 << 30 } else { 4 << 30 }).spawn(run).unwrap();

@@ -99,6 +99,8 @@ end
 Every entry shows an example and its return value, a test checks them all. In the terminal, `rusby doc shortest` shows
 the entries whose name contains "shortest".
 
+Longer descriptions with examples are next to the code in [prelude.rsb](src/prelude.rsb).
+
 | Topic | Functions |
 | --- | --- |
 | [Input](#input) | [file](#file), [file_test](#file_test), [test?](#test), [part2?](#part2) |

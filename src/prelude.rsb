@@ -6,9 +6,31 @@ class String
     Vector3.new(*split('_').ints)
   end
 
+=begin
+
+  '5'.to_range
+
+Returns:
+
+  Range(5..5)
+
+=end
+
   def to_range
     to_i.to_range
   end
+
+=begin
+
+  "3-3".dash_pair
+  "A-A".dash_pair
+
+Returns:
+
+  [3, 3]
+  ['A', 'A']
+
+=end
 
   def dash_pair
     result = self.split('-')
@@ -16,28 +38,74 @@ class String
     result
   end
 
+=begin
+
+This function returns the sequence if there is any.
+
+  "101010".sequences
+  "101010".sequences(count: 1) # stops after first match
+
+Returns:
+
+  ["10"]
+
+=end
+
   def sequences(count: nil)
     s      = self.to_s
     n      = s.size
     result = []
+
     (1...n).each do |len|
       next unless n % len == 0
+
       seq = s[0, len]
       if s == seq * (n / len)
         result << s.to_i
         break if count && result.count == count
       end
     end
+
     result
   end
+
+=begin
+
+  "ABCD".is_upper?
+
+Returns:
+
+  true
+
+=end
 
   def is_upper?
     self == self.upcase
   end
 
+=begin
+
+  "abcd".is_lower?
+
+Returns:
+
+  true
+
+=end
+
   def is_lower?
     self == self.downcase
   end
+
+=begin
+
+  'abc123abc123'.rsub(/abc/, 'ABC')
+
+Returns:
+
+  "abc123ABC123"
+
+=end
 
   def rsub(pattern, replace)
     if pattern.is_a?(String) && !replace.include?('\\')
@@ -49,17 +117,191 @@ class String
     pattern = Regexp.quote(pattern) if pattern.is_a?(String)
     sub(/(?s:.*)\K#{pattern}/, replace)
   end
+
+=begin
+
+Written in Rust (src/builtins.rs), only the description is here.
+
+---
+
+count(value)
+
+Modified count function. If one char it counts the char, if string it counts the string.
+
+  "aaa".count('a')
+  "aaa".count('aaa')
+
+Returns:
+
+  3
+  1
+
+---
+
+lines(*args, **kwargs, &block)
+
+  "###\n#.#\n###".lines
+
+Returns:
+
+  [
+    "###",
+    "#.#",
+    "###",
+  ]
+
+---
+
+blocks
+
+  "###\n\n#.#\n\n###".blocks
+
+Returns:
+
+  [
+    "###",
+    "#.#",
+    "###",
+  ]
+
+---
+
+to_2d
+
+  "###\n#.#\n###".to_2d
+
+Returns:
+
+  [
+    "#", "#", "#",
+    "#", ".", "#",
+    "#", "#", "#",
+  ]
+
+---
+
+to_map
+
+  "###\n#.#\n###".to_map
+
+Returns:
+
+  {
+    Vector(0,0) => '#',
+    Vector(1,0) => '#',
+    # ...
+  }
+
+---
+
+halve
+
+  "abcd".halve
+
+Returns:
+
+  ['ab', 'cd']
+
+---
+
+shortest_sequence_size
+
+This function returns the shortest sequence of a string (with wildcard support '?')
+In this case the sequence can be incomplete.
+
+  'o??v???y'.shortest_sequence_size
+
+Returns:
+
+    5 # ovyvo
+
+---
+
+is_number?
+
+  "5".is_number?
+
+Returns:
+
+  true
+
+---
+
+ints
+
+  "a 5 b -5 c 10".ints
+
+Returns:
+
+  [5, -5, 10]
+
+---
+
+tokens
+
+  "aoc 4abc cool".tokens
+
+Returns:
+
+  ['aoc', '4abc', 'cool']
+
+---
+
+words
+
+  "aoc is cool".words
+
+Returns:
+
+  ['aoc', 'is', 'cool']
+
+=end
 end
 
 class Integer
+=begin
+
+  4.to_vec3
+
+Returns:
+
+  Vector3(4, 4, 4)
+
+=end
+
   def to_vec3
     Vector3.new(self, self, self)
   end
+
+=begin
+
+Written in Rust (src/builtins.rs), only the description is here.
+
+---
+
+to_range
+
+  4.to_range
+
+Returns:
+
+  Range(4..4)
+
+---
+
+to_vec
+
+  4.to_vec
+
+Returns:
+
+  Vector(4, 4)
+
+=end
 end
 
 class Array
   # merges numbers and ranges that overlap or touch
-
   def rangify
     result = []
     map { |v| v.is_a?(Range) ? v : (v..v) }.sort_by { |v| [v.min, v.max] }.each do |v|
@@ -72,17 +314,61 @@ class Array
     result
   end
 
+=begin
+
+This function checks if all the elements are the same.
+
+  [1, 1, 1, 1].same?
+
+Returns:
+
+  true
+
+=end
+
   def same?
     self.uniq.size <= 1
   end
+
+=begin
+
+  [1,2,3].to_blocks
+
+Returns:
+
+  "1\n\n2\n\n3"
+
+=end
 
   def to_blocks
     self.join("\n\n")
   end
 
+=begin
+
+  [1,2,3].to_lines
+
+Returns:
+
+  "1\n2\n3"
+
+=end
+
   def to_lines
     self.join("\n")
   end
+
+=begin
+
+  Find the highest number of a specific size in the list.
+
+  [9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1].highest_number(12)
+
+Returns:
+
+  [9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 1]
+
+=end
 
   def highest_number(size)
     result = []
@@ -94,11 +380,28 @@ class Array
           fi = ci
         end
       end
+
       result << self[fi]
       li = fi + 1
     end
     result
   end
+
+=begin
+
+  [
+    "#", "#", "#",
+    "#", ".", "#",
+    "#", "#", "#",
+  ].to_2ds
+
+Returns:
+
+ "###
+  #.#
+  ###"
+
+=end
 
   def to_2ds
     result = ""
@@ -110,10 +413,40 @@ class Array
     end
     result
   end
-def pos(x, y)
-  return if !pos?(x: x, y: y)
-  self[y][x]
-end
+
+=begin
+
+  [
+    "#", "#", "#",
+    "#", ".", "#",
+    "#", "#", "#",
+  ].pos(1, 1)
+
+Returns:
+
+  '.'
+
+=end
+
+  def pos(x, y)
+    return if !pos?(x: x, y: y)
+
+    self[y][x]
+  end
+
+=begin
+
+  [
+    "#", "#", "#",
+    "#", ".", "#",
+    "#", "#", "#",
+  ].pos?(x: 1, y: 1)
+
+Returns:
+
+  true
+
+=end
 
   def pos?(x: nil, y: nil)
     result = true
@@ -136,10 +469,27 @@ end
     (0..path.size - 2).each do |ai|
       va = path[ai]
       vb = path[ai + 1]
+
       result << vb - va
     end
     result
   end
+
+=begin
+
+  shape = "###\n##.\n##."
+  shape.to_2d.rotated_variants
+
+  shape = "###\n##.\n##."
+  shape.to_2d.rotated_variants.each { puts _1.to_2ds; puts }
+
+Returns:
+
+  ###  ###  .##  #..
+  ##.  ###  .##  ###
+  ##.  ..#  ###  ###
+
+=end
 
   def rotated_variants
     result = []
@@ -150,6 +500,22 @@ end
     result.uniq
   end
 
+=begin
+
+  shape = "###\n##.\n##."
+  shape.to_2d.flipped_variants
+
+  shape = "###\n##.\n##."
+  shape.to_2d.flipped_variants.each { puts _1.to_2ds; puts }
+
+Returns:
+
+  ##.  ###  ###  ..#
+  ##.  ###  .##  ###
+  ###  #..  .##  ###
+
+=end
+
   def flipped_variants
     result = []
     result << self.reverse
@@ -159,24 +525,98 @@ end
     result.uniq
   end
 
+=begin
+
+  shape = "###\n##.\n##."
+  shape.to_2d.all_variants
+
+Returns:
+
+  rotated:
+
+  ###  ###  .##  #..
+  ##.  ###  .##  ###
+  ##.  ..#  ###  ###
+
+  flipped:
+
+  ##.  ###  ###  ..#
+  ##.  ###  .##  ###
+  ###  #..  .##  ###
+
+=end
+
   def all_variants
     (rotated_variants + flipped_variants).uniq
   end
+
+=begin
+
+  [5, Range(5), 5].ensure_ranges
+
+Returns:
+
+  [Range(5), Range(5), Range(5)]
+
+=end
 
   def ensure_ranges
     self.map{|v| v.is_a?(Range) ? v : v.to_range }
   end
 
+=begin
+
+  This function checks if a number or a range is in the list of ranges.
+
+  [(3..5), (6..8)].include_ranges?(5)
+  [(3..5), (6..8)].include_ranges?(5..5)
+  [(3..5), (6..8)].include_ranges?([(5..5)])
+
+Returns:
+
+  true
+
+=end
+
   def include_ranges?(values)
     Array.wrap(values).all? do |value|
       value = value.to_range if value.respond_to?(:to_range)
+
       self.ensure_ranges.any? { _1.include?(value.min) && _1.include?(value.max) }
     end
   end
 
+=begin
+
+  This function adds a range to an existing list of ranges.
+
+  [5].add_ranges(6)
+  [5].add_ranges((6..6))
+  [5].add_ranges([6,7,8])
+
+Returns:
+
+  [Range(6..8)]
+
+=end
+
   def add_ranges(values)
     (self.ensure_ranges + Array.wrap(values).ensure_ranges).flatten.compact.rangify.ensure_ranges
   end
+
+=begin
+
+  This function removes range from a list of ranges.
+
+  [Range(5..8)].sub_ranges(6)
+  [Range(5..8)].sub_ranges((6..6))
+  [Range(5..8)].sub_ranges([6,7,8])
+
+Returns:
+
+  [Range(5..5)]
+
+=end
 
   def sub_ranges(values)
     result = self
@@ -190,6 +630,20 @@ end
     result
   end
 
+=begin
+
+  This function returns the overlap of range in existing list of ranges.
+
+  [Range(5..7), Range(9..11)].intersect_ranges(6)
+  [Range(5..7), Range(9..11)].intersect_ranges((6..6))
+  [Range(5..7), Range(9..11)].intersect_ranges([6,7,8])
+
+Returns:
+
+  [Range(6..7)]
+
+=end
+
   def intersect_ranges(values)
     self.map do |r|
       r = r.to_range if r.respond_to?(:to_range)
@@ -201,22 +655,72 @@ end
     end.flatten.compact.rangify.ensure_ranges
   end
 
+=begin
+
+  This function just ensures that the values in the ranges are unique.
+
+  [Range(5..7), Range(6..11)].uniq_ranges
+
+Returns:
+
+  [Range(5..11)]
+
+=end
+
   def uniq_ranges
     self.ensure_ranges.flatten.compact.rangify.ensure_ranges
   end
+
+=begin
+
+Formula for Edge length (Umfang)
+
+  [Vector(0,1), ...].poligon_perimeter
+
+Returns:
+
+  100
+
+=end
 
   def poligon_perimeter
     self.each_cons(2).sum {|a, b| a.poligon_distance(b) }
   end
 
+=begin
+
+Formula for Shoelace
+
+  [Vector(0,1), ...].poligon_inner_area
+
+Returns:
+
+  100
+
+=end
+
   def poligon_inner_area
     self.each_cons(2).sum {|a, b| (a.x * b.y) - (b.x * a.y) }.abs / 2
   end
+
+=begin
+
+This function returns the sides of a list of poligon edges.
+
+  edges = [Vector.new(7,1), Vector.new(11, 1), Vector.new(11, 7)]
+  edges.poligon_sides
+
+Returns:
+
+  [Vector.new(7, 1), ...]
+
+=end
 
   def poligon_sides
     samexy = self.combination(2).select do |pa, pb|
       pa.x == pb.x || pa.y == pb.y
     end
+
     sides = []
     samexy.each do |pa, pb|
       (pa.x..pb.x).each do |px|
@@ -228,18 +732,171 @@ end
     sides
   end
 
+=begin
+
+Calculates the rectangle area of 2 coordinates.
+
+  [Vector.new(2, 5), Vector.new(11, 1)].rectangle_area
+
+Returns:
+
+  50
+
+=end
+
   def rectangle_area
     maxx = self.map(&:x).map(&:abs).sort.reverse.reduce(&:-) + 1
     maxy = self.map(&:y).map(&:abs).sort.reverse.reduce(&:-) + 1
     maxx * maxy
   end
 
+=begin
+
+Formula for Picks Theorem
+
+    current     = DIR_DOWN
+    edges       = [current.clone]
+    directions.each do |d, t|
+      current.x += d.x * t
+      current.y += d.y * t
+      edges << current.clone
+    end
+
+    edges.poligon_area.to_i
+
+Returns:
+
+    100 (see 2023/spec/day_18_spec.rb)
+
+=end
+
   def poligon_area
     (self.poligon_inner_area + (self.poligon_perimeter / 2) + 1)
   end
+
+=begin
+
+Written in Rust (src/builtins.rs), only the description is here.
+
+---
+
+ints
+
+  ['3', '5'].ints
+
+Returns:
+
+  [3, 5]
+
+---
+
+mul
+
+  [3, 5].mul
+
+Returns:
+
+  15
+
+---
+
+to_range
+
+  [3, 5].to_range
+
+Returns:
+
+  Range(3..5)
+
+---
+
+to_h(*args, **kwargs, &block)
+
+Support for quick array to hash method
+
+  [1,2,3].to_h(true)
+
+Returns:
+
+  {
+    1: true,
+    2: true,
+    3: true,
+  }
+
+---
+
+to_map
+
+  [
+    "#", "#", "#",
+    "#", ".", "#",
+    "#", "#", "#",
+  ].to_map
+
+Returns:
+
+  {
+    Vector(0,0) => '#'
+    Vector(0,1) => '#'
+    Vector(0,2) => '#'
+    # ...
+  }
+
+---
+
+select_vec(value = nil)
+
+  [
+    "#", "#", "#",
+    "#", ".", "#",
+    "#", "#", "#",
+  ].select_vec('.')
+
+Returns:
+
+  [ Vector(1,1) ]
+
+---
+
+keys
+
+  [1, 2, 3].keys
+
+Returns:
+
+  [0, 1, 2]
+
+---
+
+each_keys
+
+  [1, 2, 3].each_keys {|i| puts i }
+
+Returns:
+
+  0 1 2
+
+=end
 end
 
 class Hash
+=begin
+
+  {
+    Vector(0,0) => '#',
+    Vector(0,1) => '#',
+    Vector(0,2) => '#',
+  }
+
+Returns:
+
+   "###
+    #.#
+    ###"
+
+=end
+
   def to_2ds(highlight: [], xrange: nil, yrange: nil, fill_nil: false, same_color: false)
     highlight = highlight.clone.map(&:to_vec) if highlight.present? && highlight.first.is_a?(String)
     xrange = (self.minx..self.maxx) if xrange.nil?
@@ -268,6 +925,24 @@ class Hash
     result
   end
 
+=begin
+
+  This function will iterate the 2d grid with x, y
+
+  Full map:
+
+  file.to_map.each_2d do |x, y|
+    pp [x, y]
+  end
+
+  Fixed area:
+
+  file.to_map.each_2d(11, 7) do |x, y|
+    pp [x, y]
+  end
+
+=end
+
   def each_2d(mx = maxx + 1, my = maxy + 1)
     (0..(my - 1)).each do |cy|
       (0..(mx - 1)).each do |cx|
@@ -276,33 +951,68 @@ class Hash
     end
   end
 
+=begin
+
+  This function uses a list of area positions and finds the edge positions.
+
+  area = map.flood(Vector.new(0,0))
+
+  edges = map.area_edges(area)
+
+Returns:
+
+  Set.new[Vector.new(1,0)]
+
+=end
+
   def area_edges(list, directions: DIRS_PLUS)
     result = Set.new
     list.each do |check|
       directions.each do |dir|
         pos = check + dir
         next if list.include?(pos)
+
         result << [pos, Vector.new(dir.x, dir.y)]
       end
     end
+
     return result
   end
+
+=begin
+
+  This function uses a list of area edges and reduces it so that there is only one edge per side of the poligion.
+
+  area = map.flood(Vector.new(0,0))
+  edges = map.area_edges(area)
+
+  sides = map.area_sides(area)
+
+Returns:
+
+  Set.new[Vector.new(1,0)]
+
+=end
 
   def area_sides(edges)
     edges_uniq   = Set.new
     edges_search = edges.dup.to_a
+
     opposite_dirs = {
       DIR_UP => [DIR_LEFT, DIR_RIGHT],
       DIR_DOWN => [DIR_LEFT, DIR_RIGHT],
       DIR_RIGHT => [DIR_UP, DIR_DOWN],
       DIR_LEFT => [DIR_UP, DIR_DOWN],
     }
+
     while edges_search.present? do
       rowa = edges_search.shift
       posa, dira = rowa
+
       opposite_dirs[dira].each do |search_dir|
         (1..1000000000000).each do |step|
           rowl = [posa + (search_dir * step), dira]
+
           if edges_search.include?(rowl)
             edges_search = edges_search.select{ _1 != rowl }
           else
@@ -310,20 +1020,40 @@ class Hash
           end
         end
       end
+
       edges_uniq << rowa
     end
     edges_uniq
   end
+
+=begin
+
+  This function floods a map by their value
+
+  areas = map.flood_areas
+
+Returns:
+
+  [
+    Set.new[Vector.new(1,0)],
+    Set.new[Vector.new(2,0)],
+    Set.new[Vector.new(3,0)],
+  ]
+
+=end
 
   def flood_areas
     areas = []
     seen  = Set.new
     self.each do |pos, value|
       next if seen.include?(pos)
+
       result = self.flood_pos(pos)
+
       areas |= [result]
       seen += result
     end
+
     areas
   end
 
@@ -343,9 +1073,11 @@ class Hash
       path |= [check_pos]
       cur_pos.y = yi
     end
+
     if cur_pos == stop
       result |= [path]
     end
+
     path     = []
     cur_pos  = start.clone
     (cur_pos.y..stop.y).each do |yi|
@@ -360,9 +1092,11 @@ class Hash
       path |= [check_pos]
       cur_pos.x = xi
     end
+
     if cur_pos == stop
       result |= [path]
     end
+
     result
   end
 
@@ -435,8 +1169,41 @@ class Hash
     return [shortest, shortest_path, shortest_seen, cost_min]
   end
 
+=begin
+
+  This function provides the functionality to search a map step-wise until a condition is met.
+  Define the stop condition with stop_on and the skip condition which is checked on
+  every step with skip_on.
+
+  stop_on = -> (map, start, path) do
+    map[start] == 9
+  end
+
+  skip_on = -> (map, from, pos, path) do
+    map[pos] != map[from] + 1
+  end
+
+  result = map.find_paths(start, stop_on: stop_on, skip_on: skip_on)
+
+Returns:
+
+  {
+    # amount of total paths to the stop_on
+    total: 123,
+    # amount of unqiue destinations for the stop_on
+    total_destinations: 30,
+    # all matchings paths to the destination
+    paths: [
+      [Vector.new(0,0), Vector.new(0,1)],
+      [Vector.new(0,2), Vector.new(0,1)],
+    ],
+  }
+
+=end
+
   def find_paths(...)
     result = find_paths_deep(...)
+
     {
       total: result.count,
       total_destinations: result.map(&:last).uniq.count,
@@ -446,21 +1213,62 @@ class Hash
 
   def find_paths_deep(start, path: [], directions: DIRS_PLUS, wrap: false, stop_on:, skip_on: nil, data: {})
     result = []
+
     path << start.to_s if path.blank?
+
     if stop_on.call(map: self, start: start, path: path, data: data).present?
       result << path
       return result
     end
+
     self.steps(start, directions, wrap: wrap, with_dir: true).each do |pos, dir|
       pos_path = path.clone
       pos_data = data.deep_dup
       next if pos_path.include?(pos.to_s)
       pos_path << pos.to_s
+
       next if skip_on && skip_on.call(map: self, from: start, pos: pos, dir: dir, path: pos_path, data: pos_data).present?
+
       result += self.find_paths_deep(pos, path: pos_path, stop_on: stop_on, skip_on: skip_on, data: pos_data)
     end
+
     result
   end
+
+=begin
+
+  input = "M.S\n.A.\nM.S"
+
+  input.to_map.select_pattern('MAS')
+
+  input.to_map.select_pattern([
+    /^[MS].[MS]$/,
+    /^.A.$/,
+    /^[MS].[MS]$/,
+  ], directions: DIR_RIGHT, maxlength: 3)
+
+  input.to_map.select_pattern('MAS', directions: DIRS_DIAG)
+
+Returns:
+
+  [
+    {
+      :match     => ["MAS"],
+      :direction => #<struct Vector x=1, y=1>,
+      :from      => #<struct Vector x=0, y=0>,
+      :to        => #<struct Vector x=2, y=2>,
+      :list      => [#<struct Vector x=0,  y=0>, #<struct Vector x=1, y=1>, #<struct Vector x=2, y=2>]
+    },
+    {
+      :match     => ["MAS"],
+      :direction => #<struct Vector x=1, y=-1>,
+      :from      => #<struct Vector x=0, y=2>,
+      :to        => #<struct Vector x=2, y=0>,
+      :list      => [#<struct Vector x=0, y=2>, #<struct Vector x=1, y=1>, #<struct Vector x=2, y=0>]
+    }
+  ]
+
+=end
 
   def select_pattern(pattern, maxlength: nil, directions: DIRS_ALL, wrap: false, xrange: (minx..maxx), yrange: (miny..maxy))
     result = []
@@ -469,6 +1277,7 @@ class Hash
         result += select_pattern_pos(Vector.new(xi, yi), pattern, maxlength: maxlength, directions: directions, wrap: wrap)
       end
     end
+
     result
   end
 
@@ -478,6 +1287,7 @@ class Hash
       pattern_list = %r{^#{Regexp.escape(pattern_list)}$}
     end
     maxlength = 10 if maxlength.nil?
+
     directions   = Array.wrap(directions) if !directions.is_a?(Array)
     pattern_list = Array.wrap(pattern_list) if !pattern_list.is_a?(Array)
     if pattern_list.is_a?(String)
@@ -486,6 +1296,7 @@ class Hash
         %r{^#{Regexp.escape(pattern)}$}
       end
     end
+
     result = []
     directions.each do |direction|
       search   = ['']
@@ -499,13 +1310,16 @@ class Hash
           else
             pos = Vector.new((start_pos.x + (step * direction.x)) % (maxx + 1), (start_pos.y + (step * direction.y)) % (maxy + 1))
           end
+
           search[-1] += self[pos]
           pos_list << pos
           next if search[-1] !~ pattern
+
           if pi < pattern_list.size - 1
             search << ''
             break
           end
+
           result.push({
             match: search,
             direction: direction,
@@ -520,15 +1334,28 @@ class Hash
       next if e.message == 'next_direction'
       raise e
     end
+
     result
   end
+
+=begin
+
+  This function will moves blocks in a certain direction.
+  **move_pattern** defines the pattern which is moveable.
+
+  pos = map.select_value('@').keys.first
+  new_map = map.push_dir(pos, right, 'O')
+
+=end
 
   def push_dir(pos, dir, move_pattern, free_char: '.', block_char: '#')
     if self[pos + dir] == free_char
       self[pos], self[pos + dir] = self[pos + dir], self[pos]
       return self
     end
+
     return if self[pos + dir] == block_char
+
     xrange = nil
     yrange = nil
     if dir == DIR_DOWN
@@ -544,24 +1371,31 @@ class Hash
       xrange = (0..(pos.x + dir.x))
       yrange = (0..(pos.y + dir.y))
     end
+
     moveable = select_pattern(move_pattern, directions: DIR_RIGHT, xrange: xrange, yrange: yrange).map do |row|
       row[:list].to_set
     end
     moveable_flatten = moveable.present? ? moveable.inject(:+) : Set.new
+
     return if moveable_flatten.exclude?(pos + dir)
+
     connected = Set.new
     queue     = [pos]
     seen      = Set.new
     while queue.present?
       check_pos = queue.shift
       connected << check_pos
+
       next if seen.include?(check_pos)
       seen << check_pos
+
       steps(check_pos, dir).each do |step_pos|
         next if moveable_flatten.exclude?(step_pos)
+
         queue << step_pos
         moveable.each do |matching|
           next if matching.exclude?(step_pos)
+
           matching.each do |also_pos|
             next if also_pos == step_pos
             queue << also_pos
@@ -569,20 +1403,36 @@ class Hash
         end
       end
     end
+
     return if connected.select { connected.exclude?(_1 + dir) }.any? { self[_1 + dir] != free_char }
+
     new_map = self.clone
+
     connected = if [DIR_UP, DIR_DOWN].include?(dir)
                   connected.sort_by { _1.y }
                 else
                   connected.sort_by { _1.x }
                 end
+
     connected.reverse! if [DIR_DOWN, DIR_RIGHT].include?(dir)
+
     connected.each do |check_pos|
       new_map[check_pos + dir] = self[check_pos]
       new_map[check_pos] = '.'
     end
+
     new_map
   end
+
+=begin
+
+  map.step(Vector.new(0,0), DIR_RIGHT)
+
+Returns:
+
+  Vector.new(0,1)
+
+=end
 
   def step(pos, dir, wrap: false)
     if wrap
@@ -591,6 +1441,218 @@ class Hash
       pos + dir
     end
   end
+
+=begin
+
+Written in Rust (src/builtins.rs), only the description is here.
+
+---
+
+self.init_map(to_x, to_y = to_x, char = '.')
+
+Hash.init_map(2)
+  Hash.init_map(2, 2, '.')
+
+Returns:
+
+  {
+    Vector(0,0) => '.',
+    Vector(0,1) => '.',
+    Vector(0,2) => '.',
+  }
+
+---
+
+start
+
+  map.start
+
+Returns:
+
+  Vector(0,0)
+
+---
+
+stop
+
+  map.stop
+
+Returns:
+
+  Vector(5,5)
+
+---
+
+flood_pos(start, values: nil, directions: DIRS_PLUS, wrap: false, result: Set.new)
+
+This function floods a specific position and everything with the same value.
+
+  map.flood_pos(Vector.new(0,0))
+
+Returns:
+
+  Set.new[Vector.new(1,0)]
+
+---
+
+shortest_path(start, stop, directions: DIRS_PLUS, skip_on: nil, stop_on: nil, data: {})
+
+This function provides a short path functionality.
+  If the moves are related to a cost factor this can be used.
+  If no cost is involved, it will sort by distance.
+
+  stop_on = -> (map:, pos:, path:, seen:, data:, cost_min:) do
+    print "."
+    return [ path.size, path, seen, data[:cost] ]
+  end
+
+  skip_on = -> (map:, pos:, dir:, path:, seen:, data:) do
+    next true if map[pos] == '#'
+
+    if data[:last_dir] == dir
+      data[:cost] += 1
+    else
+      data[:cost] += 1001
+    end
+
+    data[:last_dir] = dir
+
+    false
+  end
+
+  shortest, shortest_path, shortest_seen, cost_min = map.shortest_path(start, stop, stop_on: stop_on, skip_on: skip_on, data: { last_dir: DIR_RIGHT, cost: 0 })
+
+Returns:
+
+  [
+    13,
+    [...],
+    Set[...],
+    5,
+  ]
+
+---
+
+steps(pos, directions = DIRS_PLUS, wrap: false, with_dir: false)
+
+  {
+    Vector(0,0) => '#',
+    Vector(0,1) => '.',
+  }.steps(Vector.new(0,0), DIR_RIGHT)
+
+Returns:
+
+  [ Vector.new(0,1) ]
+
+---
+
+reverse
+
+  {
+    Vector(0,0) => '#',
+    Vector(0,1) => '.',
+    Vector(0,2) => '#',
+  }.reverse
+
+Returns:
+
+  {
+    '#' => [Vector(0,0), Vector(0,2)],
+    '.' => [Vector(0,1)],
+  }
+
+---
+
+sort_values
+
+  {
+    Vector(0,2) => 3,
+    Vector(0,1) => 2,
+    Vector(0,0) => 1,
+  }.sort_values
+
+  # or reverse
+  {
+    Vector(0,2) => 3,
+    Vector(0,1) => 2,
+    Vector(0,0) => 1,
+  }.sort_values { -_1 }
+
+Returns:
+
+  {
+    Vector(0,0) => 1,
+    Vector(0,1) => 2,
+    Vector(0,2) => 3,
+  }
+
+---
+
+map_values
+
+  {
+    Vector(0,0) => '1',
+    Vector(0,1) => '2',
+    Vector(0,2) => '3',
+  }.map_values(&:to_i)
+
+Returns:
+
+  {
+    Vector(0,0) => 1,
+    Vector(0,1) => 2,
+    Vector(0,2) => 3,
+  }
+
+---
+
+select_value(search = nil)
+
+  {
+    Vector(0,0) => '#',
+    Vector(0,1) => '.',
+    Vector(0,2) => '#',
+  }.select_value('.')
+
+Returns:
+
+  {
+    Vector(0,1) => '.',
+  }
+
+---
+
+reject_value(search = nil)
+
+  {
+    Vector(0,0) => '#',
+    Vector(0,1) => '.',
+    Vector(0,2) => '#',
+  }.reject_value('.')
+
+Returns:
+
+  {
+    Vector(0,0) => '#',
+    Vector(0,2) => '#',
+  }
+
+---
+
+squares(rotate: false)
+
+Returns a list of all squares (with rotate support)
+
+  [
+    [
+      #<struct Vector x=0, y=3>,
+      #<struct Vector x=1, y=0>,
+      #<struct Vector x=3, y=4>,
+      #<struct Vector x=4, y=1>
+    ]
+  ]
+
+=end
 
 end
 
@@ -629,6 +1691,7 @@ Vector3 = Struct.new(:x, :y, :z) do
 
   def euclidean(pos)
     sum_of_squares = self.to_a.zip(pos.to_a).map { |a_i, b_i| (a_i - b_i)**2 }.sum
+
     Math.sqrt(sum_of_squares)
   end
 
@@ -650,6 +1713,7 @@ Vector3 = Struct.new(:x, :y, :z) do
   def ==(other)
     x == other.x && y == other.y && z == other.z
   end
+
   alias_method :==, :eql?
 
   def hash
@@ -736,6 +1800,27 @@ class Graph
     end
   end
 
+=begin
+
+https://en.wikipedia.org/wiki/Stoer%E2%80%93Wagner_algorithm
+In graph theory, the Stoer–Wagner algorithm is a recursive algorithm
+to solve the minimum cut problem in undirected weighted graphs
+with non-negative weights.
+
+graph = {
+  'AA' => { 'BB' => 1 },
+  'BB' => { 'CC' => 1 },
+}
+
+cut, best = Graph.new(graph).minimum_cut
+
+Returns:
+
+[<min cut>, <graph_list>]
+[3, [6, 9, 12, 13, 2, 10, 8, 5, 1]]
+
+=end
+
   def minimum_cut
     fast = matrix.minimum_cut
     return fast if fast
@@ -761,11 +1846,57 @@ class Graph
     best
   end
 
+=begin
+
+Returns all distances for the graph to each node.
+
+  graph = {
+    'aaa' => ['bbb'],
+    'bbb' => ['ccc'],
+  }
+
+  result = Graph.new(graph).all_distances
+
+Returns:
+
+  {
+    'aaa' => { 'bbb' => 1 },
+    'bbb' => { 'ccc' => 1 },
+  }
+
+=end
+
   def all_distances
     graph.all_distances
   end
-  # Dijkstra on an undirected graph
 
+=begin
+
+https://en.wikipedia.org/wiki/Dijkstra%27s_algorithm
+Dijkstra's algorithm is an algorithm for finding
+the shortest paths between nodes in a weighted graph, which
+may represent, for example, road networks.
+
+graph = {
+  'AA' => { 'BB' => 1 },
+  'BB' => { 'CC' => 1 },
+}
+
+result = Graph.new(graph).shortest_path('AA', 'BB')
+
+Returns:
+
+#<Dijkstra::Path:0x00007f9b96d949a8
+  @distance=7,
+  @ending_point="HH",
+  @path=["JJ", "II", "AA", "DD", "EE", "FF", "GG", "HH"],
+  @starting_point="JJ">
+
+  see also 2022/spec/day16_spec.rb
+
+=end
+
+  # Dijkstra on an undirected graph
   def shortest_path(from, to)
     near = Hash.new { |hash, key| hash[key] = [] }
     edges.each do |a, b, weight|
@@ -798,25 +1929,64 @@ class Graph
     GraphPath.new(from, to, dist[to], path)
   end
 
+=begin
+
+Find all paths from a node to another one.
+
+  graph = {
+    'aaa' => ['bbb'],
+    'bbb' => ['ccc'],
+  }
+
+  result = Graph.new(graph).find_paths('aaa', 'ccc')
+
+Returns:
+
+  <Set: {["aaa", "bbb", "ccc"]}>
+
+=end
+
   def find_paths(from, to)
     queue = [[from]]
     seen  = Set.new
     paths = Set.new
     while queue.present?
       path = queue.shift
+
       next if seen.include?(path)
       seen << path
+
       if path.last == to
         paths << path
         next
       end
+
       graph[path.last].each do |to|
         next if path.include?(to)
+
         queue << path + [to]
       end
     end
+
     paths
   end
+
+=begin
+
+Count all paths from a node to another one.
+
+  graph = {
+    'aaa' => ['bbb'],
+    'bbb' => ['ccc'],
+  }
+
+  result = Graph.new(graph).count_paths('aaa', 'ccc')
+
+Returns:
+
+  1
+
+=end
 
   def count_paths(from, to, path = Set.new)
     @cache ||= {}
@@ -827,12 +1997,34 @@ class Graph
         result = 0
         Array.wrap(graph[from]).each do |node|
           next if path.include?(node)
+
           result += count_paths(node, to, path + [node])
         end
+
         result
       end
     end
   end
+
+=begin
+
+Find all paths from a node to another one including a specific list of of nodes.
+
+  graph = {
+    'aaa' => ['bbb', 'ddd'],
+    'bbb' => ['ccc'],
+    'ddd' => ['ccc'],
+  }
+
+  includes = ['ddd']
+
+  result = Graph.new(graph).count_paths_with('aaa', 'ccc', includes)
+
+Returns:
+
+  1
+
+=end
 
   def count_paths_with(from, to, includes)
     result = []
@@ -843,6 +2035,7 @@ class Graph
         row << count_paths(a, b)
       end
       row << count_paths(middles.last, to)
+
       result << row
     end
     result.map { _1.reduce(&:*) }.sum
@@ -865,6 +2058,47 @@ class Helper
   def self.left
     DIR_LEFT
   end
+
+=begin
+
+Written in Rust (src/builtins.rs), only the description is here.
+
+---
+
+self.while_stable(name = 'main')
+
+Provides a loop which only keeps running when you keep it stable.
+
+  x = 0
+  while_stable do
+    x += 1
+
+    stable if x < 5
+  end
+
+Returns:
+
+  x = 5
+
+---
+
+cache(*args)
+
+This function does cache the result by it's file code location.
+
+cache([nums, rounds]) do
+  nums.map { secret(_1, rounds: rounds) }.sum
+end
+
+cache(nums, rounds) do
+  nums.map { secret(_1, rounds: rounds) }.sum
+end
+
+Returns:
+
+123
+
+=end
 end
 
 DIR_CURRENT    = Vector.new(0, 0)
@@ -929,19 +2163,54 @@ DIRS_DIAG = [
 DIRS_ALL = DIRS_PLUS + DIRS_DIAG
 
 class Vector
+=begin
+
+  Checks if the target pos is hidden by an obstacle pos if you look from the observer pos.
+
+  observer --> obstacle --> target --> true
+  observer --> [nothing] --> target --> false
+
+  Vector.hidden_by_obstacle?(start, stop, middle)
+
+Returns:
+
+  false
+
+=end
+
   def self.hidden_by_obstacle?(observer, target, obstacle, epsilon = 0.1)
     to_target = target - observer
     to_obstacle = obstacle - observer
+
     return false if to_target.magnitude_sq < to_obstacle.magnitude_sq
+
     cross_product = to_target.cross(to_obstacle)
     return false if cross_product > epsilon
+
     dot_product = to_target.dot(to_obstacle)
     dot_product > 0 && dot_product < to_target.magnitude_sq
   end
 
+=begin
+
+  Checks if the current pos does see target pos considering an obstacle list.
+
+  all = [Vector.new(0, 0), Vector.new(1, 0), Vector.new(2, 0)]
+  from = Vector.new(0, 0)
+  to = Vector.new(2, 0)
+
+  from.can_see?(to, all)
+
+Returns:
+
+  false
+
+=end
+
   def can_see?(target, obstacles, epsilon = 0.1)
     bminx, bmaxx = [self.x, target.x].min, [self.x, target.x].max
     bminy, bmaxy = [self.y, target.y].min, [self.y, target.y].max
+
     obstacles.none? do |obstacle|
       next if !obstacle.x.between?(bminx, bmaxx)
       next if !obstacle.y.between?(bminy, bmaxy)
@@ -949,14 +2218,33 @@ class Vector
     end
   end
 
+=begin
+
+  Generates a visibility map of all positions if they can see each other.
+
+  all = [Vector.new(0, 0), Vector.new(1, 0), Vector.new(2, 0)]
+  Vector.visibility_list(all)
+
+Returns:
+
+  {
+    #<struct Vector x=0, y=0> => {#<struct Vector x=1, y=0> => true, #<struct Vector x=2, y=0> => false},
+    #<struct Vector x=1, y=0> => {#<struct Vector x=0, y=0> => true, #<struct Vector x=2, y=0> => true},
+    #<struct Vector x=2, y=0> => {#<struct Vector x=0, y=0> => false, #<struct Vector x=1, y=0> => true}
+ }
+
+=end
+
   def self.visibility_list(list)
     result = {}
     list.each do |from|
       list.each do |to|
         next if from == to
+
         result[from] ||= {}
         result[to]   ||= {}
         next if !result[from][to].nil?
+
         can_see = from.can_see?(to, list)
         result[from][to] = can_see
         result[to][from] = can_see
@@ -965,6 +2253,23 @@ class Vector
     result
   end
 
+=begin
+
+  Generates counts of how much positions each position can see.
+
+  all = [Vector.new(0, 0), Vector.new(1, 0), Vector.new(2, 0)]
+  Vector.visibility_count(all)
+
+Returns:
+
+  {
+    #<struct Vector x=0, y=0> => 1,
+    #<struct Vector x=1, y=0> => 2,
+    #<struct Vector x=2, y=0> => 1
+  }
+
+=end
+
   def self.visibility_count(list)
     visibility_list(list).to_h do |key, value|
       [key, value.values.count(true)]
@@ -972,18 +2277,30 @@ class Vector
   end
 end
 
-class Array
-  def pos(x, y)
-    return if !pos?(x: x, y: y)
-
-    self[y][x]
-  end
-end
-
 class BigDecimal
+=begin
+
+  4.to_vec
+
+Returns:
+
+  Vector(4, 4)
+
+=end
+
   def to_vec
     Vector.new(self, self)
   end
+
+=begin
+
+  4.to_vec3
+
+Returns:
+
+  Vector3(4, 4, 4)
+
+=end
 
   def to_vec3
     Vector3.new(self, self, self)

@@ -37,7 +37,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Text to syntax tree. Local variables are resolved to slots while parsing |
 | `src/interp.rs` | Evaluation, method lookup, calls, exceptions. `eval` holds only hot nodes, the rest is in `eval_more` |
 | `src/builtins.rs` | Core methods, one function per type |
-| `src/prelude.rsb` | Core methods written in rusby, taken from `helper.rb` |
+| `src/prelude.rsb` | Core methods written in rusby, taken from `helper.rb`. Holds the comments of `helper.rb`, functions written in Rust are described in one block at the end of their class |
 | `src/value.rs` | Values, symbols, ordered hash |
 | `src/regex.rs`, `src/z3.rs`, `src/parallel.rs`, `src/intloop.rs`, `src/bigint.rs`, `src/decimal.rs`, `src/json.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, Z3, forked workers, integer loops, big integers, BigDecimal, JSON, puzzle input, RSpec converter, small-object allocator |
 | `src/errors.rs` | Error messages with source line, open block, call chain and suggestions |
@@ -50,6 +50,7 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 
 - `while` loops that only calculate with integer variables run as register code (`src/intloop.rs`).
 - A `Heap` whose block looks like `f(a) < f(b)` calculates `f` once per entry.
+- Copying and dropping a value changes the reference counter without looking at its kind (`count` in `src/value.rs`, checked at the start).
 - String keys and vector keys are frozen, so they can be shared and strings remember their hash.
 - `exec` runs statements whose value nobody needs.
 - Frequent core methods with at most one argument have a short way in `src/hot.rs`. It only looks at receiver and argument, so no reference counts change. Everything else goes through `src/builtins.rs`.

@@ -59,7 +59,7 @@ impl StrT {
 
 /// Copies plain values inline, only shared ones need the reference count.
 impl Clone for Value {
-    #[inline(always)] fn clone(&self) -> Value { match self { Nil => Nil, Int(i) => Int(*i), Bool(b) => Bool(*b), Float(f) => Float(*f), Sym(s) => Sym(*s), _ => self.share() } }
+    #[inline(always)] fn clone(&self) -> Value { match self { Nil => Nil, Int(i) => Int(*i), Bool(b) => Bool(*b), Float(f) => Float(*f), Sym(s) => Sym(*s), _ => unsafe { *self.count() += 1; std::ptr::read(self) } } }
 }
 /// The kind takes 8 bytes, so a value is always copied as whole words. With a smaller one the processor has to wait at every
 /// copy, because the pieces that were written and the pieces that are read do not match.
@@ -274,17 +274,17 @@ impl HashObj {
 }
 
 impl Value {
-    #[inline(always)] fn share(&self) -> Value { unsafe { std::mem::transmute(self.share_raw()) } }
-    #[inline(never)] fn share_raw(&self) -> Raw { unsafe { std::mem::transmute(self.share_body()) } }
-    #[inline(always)] fn share_body(&self) -> Value {
-        match self { Str(x) => Str(x.clone()), Arr(x) => Arr(x.clone()), Hash(x) => Hash(x.clone()), Set(x) => Set(x.clone()), Vec2(x) => Vec2(x.clone()), Range(x) => Range(x.clone()), Proc(x) => Proc(x.clone()), Regex(x) => Regex(x.clone()), Obj(x) => Obj(x.clone()), Class(x) => Class(x.clone()), Heap(x) => Heap(x.clone()), Enum(x) => Enum(x.clone()), Match(x) => Match(x.clone()), Z3(x) => Z3(x.clone()), Big(x) => Big(x.clone()), Dec(x) => Dec(x.clone()), _ => Nil }
-    }
+    /// The reference counter of everything that is not `plain`. All these kinds hold one `Rc`, whose counter comes first in memory
+    /// (`main` checks that), so copying and dropping do not have to know which kind it is.
+    #[inline(always)] unsafe fn count(&self) -> *mut usize { *(self as *const Value as *const *mut usize).add(1) }
     pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().clone() } else { String::new() } }
     #[inline(always)] pub fn plain(&self) -> bool { matches!(self, Nil | Int(_) | Bool(_) | Float(_) | Sym(_)) }
     /// `*self = v`, but the old value is only read if it has to be dropped.
-    #[inline(always)] pub fn assign(&mut self, v: Value) { if self.plain() { unsafe { std::ptr::write(self, v) } } else { drop(std::mem::replace(self, v)) } }
+    #[inline(always)] pub fn assign(&mut self, v: Value) { if self.plain() { unsafe { std::ptr::write(self, v) } } else { std::mem::replace(self, v).discard() } }
     /// Drops without a call for plain values.
-    #[inline(always)] pub fn discard(self) { if self.plain() { std::mem::forget(self) } else { drop(self) } }
+    #[inline(always)] pub fn discard(self) { unsafe { if self.plain() { std::mem::forget(self) } else if *self.count() > 1 { *self.count() -= 1; std::mem::forget(self) } else { drop(self) } } }
+    /// Checks the assumption of `count`.
+    pub fn count_works() -> bool { let r = Rc::new(RefCell::new(crate::list::List::default())); let v = Arr(r.clone()); let w = v.clone(); let up = Rc::strong_count(&r) == 3; w.discard(); up && Rc::strong_count(&r) == 2 }
     /// String that can be shared because nobody may change it.
     pub fn frozen(x: &str) -> Value { let v = Value::str(x); if let Str(s) = &v { s.frozen.set(true); } v }
     pub fn str(x: &str) -> Value { Value::string(x.to_string()) }
