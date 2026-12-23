@@ -29,7 +29,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Documentation | Every helper has an entry with example and return value in the reference of the README. `rusby doc NAME` searches it, a test checks the examples. Benchmark, contributing and license stay at the end of the README |
 | Errors | Show the source line with a mark. A missing `end` names the open block, uncaught errors show the call chain, unknown names get a suggestion |
 | License | MIT. Contributions are unlikely to be accepted, nothing that makes the language slower in general |
-| Benchmark | The days in the repository `rusby-benchmark`, compared with the latest stable Ruby only. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself. The README shows a table per year. Ruby does not change, so its times stay as they are until a new version comes (`ruby-*.csv` in that repository). Its `bench.sh` runs only rusby, takes the better of two runs, prints the table and lists the parts in which Ruby is faster, update the table after every full run and report what changed per year |
+| Benchmark | The days in the repository `rusby-benchmark`, compared with the latest stable Ruby only. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself. The README shows a table per year. Ruby does not change, so its times stay as they are until a new version comes (`ruby-*.csv` in that repository). Its `bench.sh` runs only rusby, takes the best of up to ten runs, prints the table and lists the parts in which Ruby is faster, update the table after every full run and report what changed per year |
 
 ## Layout
 
@@ -136,11 +136,10 @@ iterators and block calls 10 %. The rest is spread over many core functions.
 
 ### How to measure
 
-- One day: `perf record -e cpu-clock:u -F 299 rusby 2022/day19`, then `perf report --no-children`. Build with
-  `CARGO_PROFILE_RELEASE_DEBUG=1` to see names. Do not use `-g`, it does not work here.
+- `bench.sh`, `tools/profile.sh`, `tools/compare.sh` and `tools/micro.sh` in `rusby-benchmark`, described in its README. Do not use
+  `perf -g`, it does not work here.
 - Single instructions that take very long are mostly a load that waits for a store of another size.
-- Compare two binaries directly and alternately, best of three. The times of a whole run vary by about 10 %, more if a game is
-  running.
+- For a single change compare two binaries directly. A whole run is only good enough for the overall factor.
 - An answer that only comes from a profile is a guess. Measure before and after every change.
 
 ## Checks

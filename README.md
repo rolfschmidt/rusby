@@ -1082,19 +1082,19 @@ solutions in [advent-of-code](https://github.com/rolfschmidt/advent-of-code) wit
 
 | Year | Parts | Ruby | rusby | Factor |
 |:----:|------:|-----:|------:|-------:|
-| 2026 | 23 | 93.4 s | 9.6 s | 9.8x |
-| 2025 | 23 | 38.0 s | 9.2 s | 4.1x |
-| 2024 | 48 | 173.8 s | 30.1 s | 5.8x |
-| 2023 | 45 | 116.5 s | 29.1 s | 4.0x |
-| 2022 | 49 | 155.0 s | 53.2 s | 2.9x |
-| 2019 | 32 | 67.3 s | 24.8 s | 2.7x |
-| 2018 | 27 | 86.9 s | 22.4 s | 3.9x |
-| 2017 | 48 | 113.1 s | 34.0 s | 3.3x |
-| 2015 | 49 | 118.2 s | 27.6 s | 4.3x |
-| **All** | **344** | **962.2 s** | **240.0 s** | **4.0x** |
+| 2026 | 23 | 43.5 s | 4.3 s | 10.1x |
+| 2025 | 23 | 25.7 s | 6.0 s | 4.3x |
+| 2024 | 48 | 106.5 s | 19.7 s | 5.4x |
+| 2023 | 45 | 82.8 s | 18.8 s | 4.4x |
+| 2022 | 49 | 119.1 s | 39.2 s | 3.0x |
+| 2019 | 32 | 57.7 s | 18.1 s | 3.2x |
+| 2018 | 27 | 62.5 s | 16.6 s | 3.8x |
+| 2017 | 48 | 84.2 s | 24.8 s | 3.4x |
+| 2015 | 49 | 88.0 s | 20.0 s | 4.4x |
+| **All** | **344** | **669.8 s** | **167.6 s** | **4.0x** |
 
-Measured in December 2026, the better of two runs for both. Parts that take longer than a minute in one of the two are
-left out. Single parts differ a lot, a few are still slower than in Ruby.
+Measured in December 2026, the best of up to ten runs for both, without the start of the program. Parts that take longer than a
+minute in Ruby are left out. How it is measured: [rusby-benchmark](https://github.com/rolfschmidt/rusby-benchmark#how-it-is-measured).
 
 ## Contributing
 
