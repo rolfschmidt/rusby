@@ -1,7 +1,8 @@
 # rusby
 
-A small scripting language for [Advent of Code](https://adventofcode.com). It is Ruby, with the helpers you want for
-puzzles built in, running on an interpreter written in Rust.
+A small and fast scripting language for [Advent of Code](https://adventofcode.com). It uses the syntax of Ruby, comes with
+many built-in functions for puzzles, such as maps, vectors, path finding and graphs, and runs on an interpreter written
+in Rust.
 
 ```ruby
 class Day01 < Helper
@@ -47,10 +48,11 @@ rusby update
 | `rusby convert day01_spec.rb > day01.rsb` | Turn an RSpec solution into a rusby script |
 | `rusby update` | Pull the latest version and rebuild |
 
-Start a new day by copying [examples/day00.rsb](examples/day00.rsb).
+[examples/day00.rsb](examples/day00.rsb) is a template for a new day.
 
-Puzzle input is downloaded once and stored next to the script. For that, set `AOC_SESSION` to your session cookie and
-keep the year in the path, for example `2026/day01.rsb`. The day comes from the class name.
+Puzzle input is downloaded once and stored next to the script. This needs the session cookie of
+adventofcode.com in `AOC_SESSION` and the year in the path, for example `2026/day01.rsb`. The day comes from the class
+name.
 
 ## Tests
 
@@ -68,7 +70,7 @@ FAIL  Day07.part1   0.003s
       got:      "13048,18670"
 ```
 
-While working on a day, print the result and stop before the tests with `return`:
+`return` ends a script early, which is handy to only print a result while working on a day:
 
 ```ruby
 puts Day09.part1
@@ -77,10 +79,10 @@ return
 test Day09.part1 == 8126432078
 ```
 
-## Own helpers
+## Custom helpers
 
-Every class is open, the built-in ones too. Put your own methods into `helper.rsb`, it is loaded automatically from the
-folder of the script or the one above.
+Every class is open, the built-in ones too. Shared methods belong into `helper.rsb`, which is loaded
+automatically from the folder of the script or the one above.
 
 ```ruby
 class String
@@ -121,7 +123,7 @@ the entries whose name contains "shortest".
 
 #### `file`
 
-Your puzzle input as text. Downloaded once, then read from `day01.txt` next to the script.
+The puzzle input as text. Downloaded once, then read from `day01.txt` next to the script.
 
 ```ruby
 file.lines
@@ -755,7 +757,7 @@ map.area_sides(edges).size  # => 6
 
 Returns the number of positions including the start, the path, and the positions as a set. `nil` if there is no way.
 
-`block:` names values that stop the way. `skip_on:` decides with your own code. Both are the fast way.
+`block:` names values that stop the way. `skip_on:` decides with a lambda. Both are the fast way.
 
 ```ruby
 map = "S.#\n..#\n#.E".to_map
@@ -956,7 +958,7 @@ Graph.new({ 'a' => { 'b' => 3 }, 'b' => { 'c' => 1 }, 'c' => { 'd' => 3 } }).min
 
 #### `Heap.new`
 
-Priority queue, `pop` returns the first by your comparison.
+Priority queue, `pop` returns the first entry according to the block.
 
 ```ruby
 queue = Heap.new { |a, b| a[0] < b[0] }
