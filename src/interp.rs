@@ -20,7 +20,7 @@ pub mod k { pub const NIL: usize = 1; pub const TRUE: usize = 2; pub const FALSE
 const SINGLETON: u32 = 0x8000_0000;
 
 pub struct Interp {
-    pub ver: Cell<u32>, pub ids: Cell<u32>, pub line: Cell<u32>, pub core: Vec<Rc<ClassT>>, pub globals: RefCell<FxMap<Id, Value>>, pub redef: Cell<bool>,
+    pub ver: Cell<u32>, pub ids: Cell<u32>, pub line: Cell<u32>, pub core: Vec<Rc<ClassT>>, pub globals: RefCell<FxMap<Id, Value>>, pub redef: Cell<bool>, pub jit: Cell<u32>,
     pub mcache: RefCell<FxMap<(u32, u32), Option<Rc<Method>>>>, pub last: RefCell<Value>, pub script: PathBuf, pub test_input: Cell<bool>, pub part2: Cell<bool>,
     pub stable: RefCell<FxMap<Value, bool>>, pub cache: RefCell<FxMap<Value, Value>>, pub rng: Cell<u64>, pub out: RefCell<std::io::BufWriter<std::io::Stdout>>,
     pub files: RefCell<FxMap<Value, Value>>, pub main: Value, pub tests: Cell<u32>, pub depth: Cell<u32>, pub loaded: RefCell<Vec<PathBuf>>, pub cur_file: RefCell<PathBuf>,
@@ -39,7 +39,7 @@ type E<'a> = &'a Rc<Env>;
 type F<'a> = &'a Rc<Frame>;
 
 /// A single plain index.
-fn one(l: &[Node]) -> bool { l.len() == 1 && !matches!(l[0].k, N::Splat(_) | N::Kwargs(_) | N::DSplat(_)) }
+pub fn one(l: &[Node]) -> bool { l.len() == 1 && !matches!(l[0].k, N::Splat(_) | N::Kwargs(_) | N::DSplat(_)) }
 
 impl Interp {
     pub fn new(script: PathBuf) -> Interp {
@@ -55,7 +55,7 @@ impl Interp {
         kc("Process", "CLOCK_MONOTONIC", Int(1));
         kc("Z3", "Solver", Class(new_class(901, intern("Z3::Solver"), None, false, None))); kc("Z3", "Optimize", Class(new_class(902, intern("Z3::Optimize"), None, false, None)));
         let main = Obj(Rc::new(ObjT { class: core[0].clone(), iv: Default::default() }));
-        Interp { ver: Cell::new(1), ids: Cell::new(1000), line: Cell::new(0), core, globals: Default::default(), redef: Cell::new(false), mcache: Default::default(), last: RefCell::new(Nil), script: script.clone(), test_input: Cell::new(false), part2: Cell::new(false),
+        Interp { ver: Cell::new(1), ids: Cell::new(1000), line: Cell::new(0), core, globals: Default::default(), redef: Cell::new(false), jit: Cell::new(crate::jit::limit()), mcache: Default::default(), last: RefCell::new(Nil), script: script.clone(), test_input: Cell::new(false), part2: Cell::new(false),
             stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script), sources: Default::default(), names: Default::default(), exact: Cell::new(false), empty: Value::arr(vec![]), evals: Default::default() }
     }
     pub fn id(&self) -> u32 { let i = self.ids.get() + 1; self.ids.set(i); i }
@@ -173,7 +173,7 @@ impl Interp {
                 if self.depth.get() > 200_000 { return self.err("StandardError", "stack level too deep"); }
                 self.depth.set(self.depth.get() + 1);
                 let p2 = if m.name.0 == s::part2 { Some(self.part2.replace(true)) } else { None };
-                let res = self.eval(&c.body, env, &fr);
+                let res = if let Some(f) = c.jit[0].get(self, &c.body, crate::jit::Kind::Method, false) { crate::jit::res(f(self, env, &fr)) } else { self.eval(&c.body, env, &fr) };
                 if let Some(o) = p2 { self.part2.set(o); }
                 self.depth.set(self.depth.get() - 1);
                 let e = match res { Ok(v) => return Ok(v), Err(e) => e };
@@ -287,7 +287,7 @@ impl Interp {
                 let fr = p.frame.as_ref().unwrap();
                 if plain { for (i, v) in a.iter().enumerate() { env.set(i, v.clone()); } } else if c.params.plain == Some(1) && !p.lambda { if let Some(v) = a.get(0) { env.set(0, v.clone()); } } else { self.bind(&c.params, &env, fr, a, p.lambda, None)?; }
                 let r = loop {
-                    let r = if VOID { self.exec(&c.body, &env, fr).map(|_| Nil) } else { self.eval(&c.body, &env, fr) };
+                    let r = if let Some(f) = c.jit[VOID as usize].get(self, &c.body, crate::jit::Kind::Block, VOID) { crate::jit::res(f(self, &env, fr)) } else if VOID { self.exec(&c.body, &env, fr).map(|_| Nil) } else { self.eval(&c.body, &env, fr) };
                     let Err(e) = r else { break r };
                     match *e {
                         Ctrl::Next(v) => break Ok(v), Ctrl::Redo => continue, Ctrl::Return(i, v) if p.lambda && i == p.tag => break Ok(v),
@@ -428,7 +428,7 @@ impl Interp {
         if let Obj(_) = a { if let Some(m) = self.find(a, Sym2(s::op_eq)) { return Ok(self.invoke(&m, a, std::slice::from_ref(b), None)?.truthy()); } }
         Ok(a == b)
     }
-    #[inline(always)] fn bin(&self, op: Op, l: Value, r: Value, site: &Site) -> Res { from_raw(self.bin_raw(op, l, r, site)) }
+    #[inline(always)] pub fn bin(&self, op: Op, l: Value, r: Value, site: &Site) -> Res { from_raw(self.bin_raw(op, l, r, site)) }
     #[inline(never)] fn bin_raw(&self, op: Op, l: Value, r: Value, site: &Site) -> Raw { to_raw(self.bin_body(op, l, r, site)) }
     #[inline(always)] fn bin_body(&self, op: Op, l: Value, r: Value, site: &Site) -> Res {
         if !self.redef.get() {
@@ -451,7 +451,7 @@ impl Interp {
         if self.redef.get() || matches!(l, Obj(_)) { if let Some(m) = self.find_site(l, Sym2(s::op_eq), site) { return Ok(self.invoke(&m, l, std::slice::from_ref(r), None)?.truthy()); } }
         Ok(l == r)
     }
-    #[inline(always)] fn index(&self, r: &Value, i: Value, site: &Site) -> Res { from_raw(self.index_raw(r, i, site)) }
+    #[inline(always)] pub fn index(&self, r: &Value, i: Value, site: &Site) -> Res { from_raw(self.index_raw(r, i, site)) }
     #[inline(never)] fn index_raw(&self, r: &Value, i: Value, site: &Site) -> Raw { to_raw(self.index_body(r, i, site)) }
     #[inline(always)] fn index_body(&self, r: &Value, i: Value, site: &Site) -> Res {
         if !self.redef.get() {
@@ -489,7 +489,7 @@ impl Interp {
         Ok(())
     }
     /// `r[k] = v`
-    #[inline] fn put(&self, r: &Value, k: Value, v: Value) -> Res<()> {
+    #[inline] pub fn put(&self, r: &Value, k: Value, v: Value) -> Res<()> {
         if !self.redef.get() {
             match (r, &k) {
                 (Hash(h), _) => { h.put(k, v); return Ok(()); }
@@ -590,7 +590,7 @@ impl Interp {
         }
     }
     /// Runs a statement whose value nobody needs.
-    fn exec(&self, n: &Node, env: E, fr: F) -> Res<()> {
+    pub fn exec(&self, n: &Node, env: E, fr: F) -> Res<()> {
         match &n.k {
             N::OpAsgn(b, op) => {
                 if let (N::LAsgn(d, i, _), Some(y)) = (&b.0.k, Self::peek(&b.1, env)) {
@@ -737,7 +737,7 @@ impl Interp {
     #[inline(always)] fn peek(n: &Node, env: E) -> Option<i64> {
         match &n.k { N::Lit(Int(i)) => Some(*i), N::LVar(0, i) => if let Some(Int(x)) = env.peek(*i as usize) { Some(*x) } else { None }, N::LVar(d, i) => if let Some(Int(x)) = env.up(*d).peek(*i as usize) { Some(*x) } else { None }, _ => None }
     }
-    #[inline(always)] fn int_op(op: Op, x: i64, y: i64) -> Option<Value> {
+    #[inline(always)] pub fn int_op(op: Op, x: i64, y: i64) -> Option<Value> {
         match op {
             Op::Add => x.checked_add(y).map(Int), Op::Sub => x.checked_sub(y).map(Int), Op::Mul => x.checked_mul(y).map(Int),
             Op::Lt => Some(Bool(x < y)), Op::Gt => Some(Bool(x > y)), Op::Le => Some(Bool(x <= y)), Op::Ge => Some(Bool(x >= y)), Op::Eq => Some(Bool(x == y)), Op::Ne => Some(Bool(x != y)),
@@ -770,6 +770,13 @@ impl Interp {
         if let (Int(x), Int(y)) = (&x, &y) { return Ok(Int(if max { *x.max(y) } else { *x.min(y) })); }
         self.mark(n);
         let o = self.cmp(&y, &x)?; Ok(if if max { o.is_gt() } else { o.is_lt() } { y } else { x })
+    }
+    /// The same for values that are ready.
+    pub fn minmax(&self, n: &Node, max: bool, x: Value, y: Value, site: &Site) -> Res {
+        let name = Sym2(if max { s::max } else { s::min });
+        if let Some(m) = self.find_site(&self.empty, name, site) { return self.invoke(&m, &Value::arr(vec![x, y]), &[], None); }
+        if let (Int(x), Int(y)) = (&x, &y) { return Ok(Int(if max { *x.max(y) } else { *x.min(y) })); }
+        self.mark(n); let o = self.cmp(&y, &x)?; Ok(if if max { o.is_gt() } else { o.is_lt() } { y } else { x })
     }
     /// `x op= value` for a local variable.
     #[inline] fn op_local(&self, n: &Node, d: u16, i: u16, op: Id, v: &Node, env: E, fr: F) -> Res<Option<Value>> {
@@ -851,14 +858,16 @@ impl Interp {
             N::OrAsgn(b) if matches!(&b.0.k, N::IAsgn(s, _) if self.iv_get(&fr.self_, *s).truthy()) => { let N::IAsgn(s, _) = &b.0.k else { unreachable!() }; Ok(self.iv_get(&fr.self_, *s)) }
             N::OrAsgn(b) => self.op_asgn(&b.0, env, fr, &mut |cur| if cur.truthy() { Ok(None) } else { self.eval(&b.1, env, fr).map(Some) }),
             N::AndAsgn(b) => self.op_asgn(&b.0, env, fr, &mut |cur| if !cur.truthy() { Ok(None) } else { self.eval(&b.1, env, fr).map(Some) }),
-            N::While { cond, body, neg, post, fast } => {
+            N::While { cond, body, neg, post, fast, jit } => {
                 let mut first = *post;
                 let mut tries = if first || self.redef.get() { 0 } else { 2 };
                 loop {
                     // variables may get their first value in the first round, so try twice
                     if tries > 0 { tries -= 1; if let Some(l) = fast.get_or_init(|| crate::intloop::IntLoop::compile(cond, body, *neg)) { self.mark(n); match self.run_int_loop(l, env)? { Some(true) => return Ok(Nil), Some(false) => {} None => tries = 0 } } else { tries = 0; } }
+                    if !*post { if let Some(f) = jit.get(self, n, crate::jit::Kind::Loop, false) { return crate::jit::res(f(self, env, fr)); } }
                     if !first && self.test(cond, env, fr)? == *neg { return Ok(Nil); }
                     first = false;
+                    // the rest of a long loop runs as machine code, it starts with the condition
                     if let Err(e) = self.exec(body, env, fr) { match *e { Ctrl::LoopNext => {} Ctrl::LoopBreak(v) => return Ok(v), x => return Err(Box::new(x)) } }
                 }
             }
@@ -963,9 +972,9 @@ impl Interp {
         self.write(&format!("      expected: {w}\n      got:      {g}\n"));
         Err(Box::new(Ctrl::Stop))
     }
-    #[inline(always)] fn mark(&self, n: &Node) { if n.line < SYSTEM { self.line.set(n.line); self.exact.set(true); } }
+    #[inline(always)] pub fn mark(&self, n: &Node) { if n.line < SYSTEM { self.line.set(n.line); self.exact.set(true); } }
     /// Remembers the innermost script line of a fresh error.
-    #[inline] fn mark_err(&self, n: &Node, r: &Res) { if let Err(Some(Obj(o))) = r.as_ref().map_err(|e| if let Ctrl::Raise(o) = &**e { Some(o) } else { None }) { if n.line < SYSTEM { if !matches!(o.get(Sym2(s::located)), Bool(true)) { o.set(intern("line"), Int(n.line as i64)); o.set(Sym2(s::located), Bool(true)); } self.trace(o, Int(n.line as i64)); } } }
+    #[inline] pub fn mark_err(&self, n: &Node, r: &Res) { if let Err(Some(Obj(o))) = r.as_ref().map_err(|e| if let Ctrl::Raise(o) = &**e { Some(o) } else { None }) { if n.line < SYSTEM { if !matches!(o.get(Sym2(s::located)), Bool(true)) { o.set(intern("line"), Int(n.line as i64)); o.set(Sym2(s::located), Bool(true)); } self.trace(o, Int(n.line as i64)); } } }
     /// Adds a step to the way of an error: the line of a call or the name of a method that was left.
     fn trace(&self, o: &ObjT, v: Value) { match o.get(intern("trace")) { Arr(l) => { let mut l = l.borrow_mut(); if l.len() < 5000 && !(matches!(v, Int(_)) && matches!(l.last(), Some(Int(_)))) { l.push(v); } } _ => o.set(intern("trace"), Value::arr(vec![v])) } }
 

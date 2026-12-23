@@ -106,6 +106,8 @@ impl ClassT {
 pub struct Env { ptr: Cell<*mut Value>, len: usize, few: UnsafeCell<[std::mem::MaybeUninit<Value>; ENV_FEW]>, many: UnsafeCell<Vec<Value>>, pub parent: Option<Rc<Env>> }
 const ENV_FEW: usize = 6;
 impl Env {
+    /// Where machine code finds the variables and the next level.
+    pub const PTR: i32 = std::mem::offset_of!(Env, ptr) as i32; pub const PARENT: i32 = std::mem::offset_of!(Env, parent) as i32;
     pub fn new(n: usize, parent: Option<Rc<Env>>) -> Rc<Env> {
         let e = Rc::new(Env { ptr: Cell::new(std::ptr::null_mut()), len: n, few: UnsafeCell::new([const { std::mem::MaybeUninit::uninit() }; ENV_FEW]), many: UnsafeCell::new(vec![]), parent });
         // the values never move, because an Env only lives inside of its Rc

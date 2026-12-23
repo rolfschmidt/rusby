@@ -57,9 +57,17 @@ fn hot1(r: &Value, n: u32, a: &Value) -> Option<Value> {
 }
 
 /// Reading it cannot change a variable.
-fn pure_(n: &Node) -> bool { match &n.k { N::LVar(..) | N::Lit(_) | N::Str(..) | N::IVar(_) | N::Nil | N::True | N::False | N::SelfV => true, N::Bin(_, b, _) => pure_(&b.0) && pure_(&b.1), N::Idx(b, _) => pure_(&b.0) && pure_(&b.1), _ => false } }
+pub fn pure_(n: &Node) -> bool { match &n.k { N::LVar(..) | N::Lit(_) | N::Str(..) | N::IVar(_) | N::Nil | N::True | N::False | N::SelfV => true, N::Bin(_, b, _) => pure_(&b.0) && pure_(&b.1), N::Idx(b, _) => pure_(&b.0) && pure_(&b.1), _ => false } }
 
 impl Interp {
+    /// The same for values that are ready, for machine code.
+    pub fn hot_vals(&self, c: &Call, line: u32, env: &Rc<Env>, fr: &Rc<Frame>, recv: &Value, arg: Option<&Value>) -> Res {
+        let _ = env;
+        if self.core_only(recv, c.name, &c.site) { if let Some(v) = match arg { None => hot0(self, recv, c.name.0), Some(a) => hot1(recv, c.name.0, a) } { return Ok(v); } }
+        if let Some(v) = self.attr(recv, c) { return Ok(v); }
+        let recv = recv.clone(); if line < SYSTEM { self.line.set(line); }
+        match arg { None => self.dispatch(c, &recv, &[], None, fr), Some(a) => { let a = if let N::Str(x, _) = &c.args[0].k { Value::str(x) } else { a.clone() }; self.dispatch(c, &recv, &[a], None, fr) } }
+    }
     /// A call without a block and with at most one argument, whose name is in `is_hot`.
     #[inline(always)] pub fn hot_call(&self, c: &Call, line: u32, env: &Rc<Env>, fr: &Rc<Frame>) -> Res { from_raw(self.hot_call_raw(c, line, env, fr)) }
     #[inline(never)] fn hot_call_raw(&self, c: &Call, line: u32, env: &Rc<Env>, fr: &Rc<Frame>) -> Raw { to_raw(self.hot_call_body(c, line, env, fr)) }

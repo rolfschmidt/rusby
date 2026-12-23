@@ -1,0 +1,125 @@
+# compared with Ruby: code that runs often enough to become machine code
+N = 1000
+def calc(a, b)
+  [a + b, a - b, a * b, a & 7, a | 8, a ^ 5, a < b, a <= b, a > b, a >= b, a == b, a != b, [a, b].max, [a, b].min]
+end
+def quot(a, b) = [a / b, a % b]
+sum = 0
+N.times { |i| sum = (sum * 31 + calc(i * 7 - 3000, 11 - i).map { |v| v == true ? 1 : v == false ? 2 : v }.sum) % 1000003 }
+p sum
+N.times { |i| d = i % 13 - 6; next if d == 0; q, r = quot(i * 37 - 9000, d); sum = (sum * 31 + q * 3 + r) % 1000003 }
+p sum
+values = [5, -5, 2.5, 4611686018427387904, 9223372036854775807, -9223372036854775808, 3 * 10**20, 0]
+out = []
+40.times { values.each { |a| values.each { |b| out = calc(a, b) if a.is_a?(Integer) && b.is_a?(Integer); out << (a + b) << (a * b) << (a - b) << (a < b) } } }
+p out
+40.times { values.each { |a| values.each { |b| out = [a, b, (b == 0 ? nil : a.div(b)), (b == 0 ? nil : a % b)] } } }
+p out
+# errors
+def fails(x, y)
+  z = [x, 'text']
+  z[0] + y
+end
+messages = Hash.new(0)
+N.times { |i| begin; fails(i, i % 10 == 0 ? nil : 1); rescue TypeError, NoMethodError => e; messages[e.class.to_s] += 1; end }
+p messages
+N.times { |i| begin; quot(i, i % 100 == 0 ? 0 : 3); rescue ZeroDivisionError => e; messages[e.message] += 1; end }
+p messages
+def ensured(x)
+  log = []
+  begin
+    log << 1
+    return log if x == 3
+    raise 'no' if x == 4
+    log << 2
+  rescue => e
+    log << e.message
+  ensure
+    log << 9
+  end
+  log
+end
+N.times { |i| out = ensured(i % 5) }
+p (0..4).map { |i| ensured(i) }
+# loops
+def loops(n)
+  i = 0
+  r = []
+  while i < n
+    i += 1
+    next if i % 3 == 0
+    j = 0
+    until j == 5
+      j += 1
+      next if j == 2
+      break if j == 4 && i.odd?
+      r << i * 10 + j if i < 4
+    end
+    x = [i, (break if i > n - 2), j]
+    r << x if i < 3
+  end
+  [r, i, j]
+end
+N.times { out = loops(12) }
+p out
+def early(l, t)
+  l.each_with_index { |v, i| return i if v == t }
+  l.each { |v| next if v < 3; break }
+  k = l.map { |v| next 0 if v == 2; v + 1 }
+  w = while true do break 7 end
+  [k, w]
+end
+N.times { |i| out = [early([1, 2, 3], 9), early([1, 2, 3], 2)] }
+p out
+# variables of outer blocks, strings, attributes, case
+class Unit
+  attr_accessor :hp, :name
+  def initialize(hp); @hp = hp; @name = 'u'; @seen = nil; end
+  def hit(d); @hp -= d; @seen ||= []; @seen << d if @seen.size < 3; self.name += 'x' if @hp == 10; self; end
+  def show = [hp, name, @seen, @nothing]
+end
+u = Unit.new(2000)
+total = 0
+text = ''
+N.times { |i| 2.times { |j| 1.times { |k| total += i * j + k; text = text == 'a' ? 'b' : 'a' } }; u.hit(i % 3) }
+p total, text, u.show
+def kind(x)
+  case x
+  when 1, 2 then :few
+  when 'a' then :letter
+  when 3.0 then :three
+  when nil then :none
+  else
+    y = x if x
+    y.to_s
+  end
+end
+N.times { out = [1, 2, 3, 4, 'a', 'b', nil, 2.0, 3.0, :s].map { |x| kind(x) } }
+p out
+grid = Array.new(6) { |y| Array.new(6) { |x| x * y % 4 } }
+count = Hash.new(0)
+200.times { |t| grid.each_with_index { |row, y| row.each_with_index { |v, x| count[v] += 1; next if v != 1 || y + 1 > 5; grid[y][x], grid[y + 1][x] = grid[y + 1][x], grid[y][x] if t % 7 == 0; count[[x, v]] += grid[-1][-1] } } }
+p grid, count.values.sum, count.size
+a = 'x'
+f = nil
+N.times { |i| f = i.even? && a || nil; g = !f; a = g ? 'x' : 'xy' if f.nil? or g; f = (i > 5 and not g) }
+p a, f
+def swap(n)
+  a, b = 1, 1
+  n.times { a, b = b, a + b }
+  a
+end
+p swap(300)
+def rec(n, l)
+  return l if n == 0
+  l += [n]
+  rec(n - 1, l)
+end
+20.times { out = rec(100, []) }
+p out.sum, out.size
+keep = []
+400.times { |i| v = i; keep << -> { v += 1 } if i % 100 == 0 }
+p keep.map(&:call), keep.map(&:call)
+s = 0
+N.times { |i| s += [1, 2, 3][i % 4] || 10; s -= { a: 1, 'b' => 2 }['b'] }
+p s, (N.times.map { |i| i > 3 ? i : nil }).compact.size

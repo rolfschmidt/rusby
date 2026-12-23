@@ -31,7 +31,7 @@ pub enum N {
     MinMax(bool, Box<(Node, Node)>, Site),
     Super(Option<Vec<Node>>, BlockArg), Yield(Vec<Node>),
     And(Box<(Node, Node)>), Or(Box<(Node, Node)>), Not(Box<Node>), Defined(Box<Node>),
-    If(Box<(Node, Node, Node)>), While { cond: Box<Node>, body: Box<Node>, neg: bool, post: bool, fast: std::cell::OnceCell<Option<crate::intloop::IntLoop>> },
+    If(Box<(Node, Node, Node)>), While { cond: Box<Node>, body: Box<Node>, neg: bool, post: bool, fast: std::cell::OnceCell<Option<crate::intloop::IntLoop>>, jit: crate::jit::Unit },
     Case(Option<Box<Node>>, Vec<(Vec<Node>, Node)>, Box<Node>),
     Seq(Vec<Node>), MAsgn(Vec<Node>, Box<Node>), MLhs(Vec<Node>), Placeholder,
     /// Receiver, value and the name without `=`, then the name with it
@@ -59,7 +59,9 @@ pub struct Code { pub params: Params, pub body: Node, pub nslots: usize, pub zsu
     /// Contains no block and no lambda, so nobody can keep a reference to a running call.
     pub leaf: bool,
     /// The body only calculates: 1 with an integer as result, 2 with true or false. `Interp::calc` can do it without a call.
-    pub pure: u8 }
+    pub pure: u8,
+    /// Machine code, for a wanted and an unwanted result
+    pub jit: [crate::jit::Unit; 2] }
 impl Code {
     pub fn kind(body: &Node) -> u8 { if is_int(body) { 1 } else if is_bool(body) { 2 } else { 0 } }
 }

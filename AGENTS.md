@@ -24,6 +24,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Input | `file` and `file_test` download with `AOC_SESSION` and cache next to the script. The token goes to curl through stdin |
 | Integers | Plain `i64`, a result that does not fit becomes a `BigInt` (`src/bigint.rs`) and goes back as soon as it fits. Vector components stay at 64 bits, an overflow raises an error |
 | Helper files | `helper.rsb` one level above the script is loaded first, then the one next to it. `require` prefers `.rb` over `.rsb` and never runs the tests of the other file |
+| JIT | Own code generator for x86-64, no crate. It must never change a result |
 | Dependencies | No crates |
 | Documentation | Every helper has an entry with example and return value in the reference of the README. `rusby doc NAME` searches it, a test checks the examples. Benchmark, contributing and license stay at the end of the README |
 | Errors | Show the source line with a mark. A missing `end` names the open block, uncaught errors show the call chain, unknown names get a suggestion |
@@ -41,6 +42,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | `src/value.rs` | Values, symbols, ordered hash |
 | `src/regex.rs`, `src/z3.rs`, `src/parallel.rs`, `src/intloop.rs`, `src/bigint.rs`, `src/decimal.rs`, `src/json.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, Z3, forked workers, integer loops, big integers, BigDecimal, JSON, puzzle input, RSpec converter, small-object allocator |
 | `src/errors.rs` | Error messages with source line, open block, call chain and suggestions |
+| `src/jit.rs` | Machine code for blocks, methods and loops that run often |
 | `src/list.rs`, `src/find.rs` | Storage of a list, text search with SIMD |
 | `src/hot.rs` | Short way for frequent core methods |
 | `src/doc.rs` | `rusby doc`, shows the reference of the README, which is compiled into the binary |
@@ -66,6 +68,10 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - A method without blocks reuses its call frame, arguments go straight into its variables.
 - `shortest_path` copies the path only for a `skip_on` that reads `path` or `seen`.
 
+The JIT (`src/jit.rs`) translates code after 300 runs. Integers, conditions, local variables and jumps become machine code, every
+other node calls the interpreter. Variables stay in their `Env`, so there is never a way back to take. A new node type needs no
+change there. `RUSBY_JIT=0` switches it off, `RUSBY_JIT=1` translates at the first run. `tests/all.sh` runs everything both ways.
+
 Two things keep the processor from waiting, do not undo them:
 
 - The kind of a `Value` takes 8 bytes (`repr(u64)`), so a value is written and read in the same whole words.
@@ -80,7 +86,7 @@ Measure with `perf` before adding another one.
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt` and `calls.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt` and `jit.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

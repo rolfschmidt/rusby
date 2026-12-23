@@ -1,7 +1,7 @@
 #[global_allocator]
 static POOL: alloc::Pool = alloc::Pool;
 
-mod alloc; mod ast; mod bigint; mod builtins; mod convert; mod decimal; mod doc; mod errors; mod find; mod hot; mod input; mod intloop; mod json; mod interp; mod lexer; mod list; mod parallel; mod parser; mod regex; mod value; mod z3;
+mod alloc; mod ast; mod bigint; mod builtins; mod convert; mod decimal; mod doc; mod errors; mod find; mod hot; mod input; mod intloop; mod jit; mod json; mod interp; mod lexer; mod list; mod parallel; mod parser; mod regex; mod value; mod z3;
 use std::io::Write;
 use std::path::PathBuf;
 use value::Ctrl;

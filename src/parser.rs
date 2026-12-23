@@ -27,7 +27,7 @@ pub fn parse_with(src: &str, hi: u32, vars: &[(String, u16, u16)]) -> Result<Par
     for v in vars { p.local(&v.0); }
     let r = p.stmts(&[]).and_then(|b| if p.is(&T::Eof) { Ok(b) } else { p.unexpected() });
     match r {
-        Ok(body) if p.errors.is_empty() => { let sc = p.scopes.pop().unwrap(); Ok(Parsed { code: Code { params: Params::default(), body, nslots: sc.vars.len(), zsuper: false, leaf: false, pure: 0 }, names: p.names }) }
+        Ok(body) if p.errors.is_empty() => { let sc = p.scopes.pop().unwrap(); Ok(Parsed { code: Code { params: Params::default(), body, nslots: sc.vars.len(), zsuper: false, leaf: false, pure: 0, jit: Default::default() }, names: p.names }) }
         r => { if let Err(e) = r { if !e.msg.is_empty() { p.errors.push(e); } } Err(p.errors) }
     }
 }
@@ -130,7 +130,7 @@ impl Parser {
                 let neg = self.kw("until"); self.adv();
                 let c = self.expr_stmt()?;
                 let post = matches!(e.k, N::Begin { .. });
-                e = mk(N::While { cond: Box::new(c), body: Box::new(e), neg, post, fast: Default::default() });
+                e = mk(N::While { cond: Box::new(c), body: Box::new(e), neg, post, fast: Default::default(), jit: Default::default() });
             } else if self.acck("rescue") {
                 let r = self.expr_stmt()?;
                 e = mk(N::Begin { body: Box::new(e), rescues: vec![(vec![], None, r)], els: None, ens: None });
@@ -416,7 +416,7 @@ impl Parser {
         }
         if sc.zsuper && sc.block { if let Some(o) = self.scopes.last_mut() { o.zsuper = true; } }
         let pure = Code::kind(&body);
-        Ok(Rc::new(Code { pure, params, body, nslots: sc.vars.len(), zsuper: sc.zsuper, leaf: !sc.blocks }))
+        Ok(Rc::new(Code { jit: Default::default(), pure, params, body, nslots: sc.vars.len(), zsuper: sc.zsuper, leaf: !sc.blocks }))
     }
     fn params(&mut self, end: &str) -> R<Params> {
         let mut ps = Params::default();
@@ -715,7 +715,7 @@ impl Parser {
                 self.loops.push(true);
                 let b = self.stmts(&["end"])?; self.expk("end")?;
                 self.loops.pop();
-                mk(N::While { cond: Box::new(c), body: Box::new(b), neg: k == "until", post: false, fast: Default::default() })
+                mk(N::While { cond: Box::new(c), body: Box::new(b), neg: k == "until", post: false, fast: Default::default(), jit: Default::default() })
             }
             "case" => {
                 let subj = if self.is(&T::NL) { None } else { Some(Box::new(self.expr_stmt()?)) };
