@@ -102,7 +102,7 @@ impl Interp {
     /// `Z3.Int('x')`, `Z3.Real('x')`, `Z3.Or(...)` and friends.
     pub fn z3_module(&self, n: Id, args: &[Value]) -> Res<Option<Value>> {
         let a = self.z3()?;
-        let list = if let [Arr(l)] = args { l.borrow().clone() } else { args.to_vec() };
+        let list = if let [Arr(l)] = args { l.borrow().to_vec() } else { args.to_vec() };
         let p = unsafe {
             match n.0 {
                 s::Int | s::Real | s::Bool => { let sort = match n.0 { s::Int => a.int, s::Real => a.real, _ => a.boolean }; let name = CString::new(self.to_s(args.get(0).unwrap_or(&Nil))?).unwrap_or_default(); (a.constant)(a.c, (a.symbol)(a.c, name.as_ptr()), sort) }

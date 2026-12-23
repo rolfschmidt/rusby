@@ -54,7 +54,7 @@ impl Interp {
         let text = |s: &str| { let mut o = String::from("\""); for c in s.chars() { match c { '"' => o += "\\\"", '\\' => o += "\\\\", '\n' => o += "\\n", '\t' => o += "\\t", '\r' => o += "\\r", c if (c as u32) < 32 => o += &format!("\\u{:04x}", c as u32), c => o.push(c) } } o + "\"" };
         Ok(match v {
             Nil => "null".into(), Bool(_) | Int(_) | Big(_) | Float(_) => self.to_s(v)?,
-            Arr(l) => { let l = l.borrow().clone(); let mut p = vec![]; for x in &l { p.push(self.json(x)?); } format!("[{}]", p.join(",")) }
+            Arr(l) => { let l = l.borrow().to_vec(); let mut p = vec![]; for x in &l { p.push(self.json(x)?); } format!("[{}]", p.join(",")) }
             Hash(h) => { let l: Vec<_> = h.m.borrow().iter().cloned().collect(); let mut p = vec![]; for (k, x) in &l { p.push(format!("{}:{}", text(&self.to_s(k)?), self.json(x)?)); } format!("{{{}}}", p.join(",")) }
             v => text(&self.to_s(v)?),
         })

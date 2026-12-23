@@ -84,6 +84,14 @@ impl BigInt {
     }
     pub fn parse(s: &str, base: u32) -> Option<BigInt> {
         let (neg, s) = match s.strip_prefix('-') { Some(r) => (true, r), None => (false, s.strip_prefix('+').unwrap_or(s)) };
+        if base == 10 && s.len() > 40 {
+            // 18 digits at once
+            let s: Vec<u8> = s.bytes().filter(|c| *c != b'_').collect(); if !s.iter().all(|c| c.is_ascii_digit()) { return None; }
+            let mut l: Vec<u64> = Vec::with_capacity(s.len() / 19 + 1); let first = s.len() % 18; let num = |c: &[u8]| c.iter().fold(0u64, |n, d| n * 10 + (d - b'0') as u64);
+            if first > 0 { l.push(num(&s[..first])); }
+            for c in s[first..].chunks(18) { let mut c = num(c) as u128; for x in l.iter_mut() { c += *x as u128 * 1_000_000_000_000_000_000; *x = c as u64; c >>= 64; } if c > 0 { l.push(c as u64); } }
+            return Some(BigInt::new(neg, l.iter().flat_map(|x| [*x as u32, (*x >> 32) as u32]).collect()));
+        }
         let mut d: Vec<u32> = vec![]; let mut any = false;
         for c in s.chars() { if c == '_' { continue; } let mut c = c.to_digit(base)? as u64; any = true; for x in d.iter_mut() { c += *x as u64 * base as u64; *x = c as u32; c >>= 32; } if c > 0 { d.push(c as u32); } }
         if any { Some(BigInt::new(neg, d)) } else { None }

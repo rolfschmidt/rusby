@@ -11,7 +11,7 @@ use std::rc::Rc;
 pub fn is_hot(n: Id, args: usize) -> bool {
     match args {
         0 => matches!(n.0, s::size | s::length | s::count | s::empty_q | s::present_q | s::blank_q | s::nil_q | s::first | s::last | s::second | s::x | s::y | s::even_q | s::odd_q | s::zero_q | s::positive_q | s::negative_q | s::abs | s::to_i | s::to_s | s::succ | s::pred
-            | s::floor | s::pop | s::sum | s::max | s::min | s::chars | s::keys | s::values | s::dup | s::clone | s::begin | s::end | s::left | s::right | s::up | s::down | s::ord),
+            | s::floor | s::pop | s::shift | s::sum | s::max | s::min | s::chars | s::keys | s::values | s::dup | s::clone | s::begin | s::end | s::left | s::right | s::up | s::down | s::ord),
         1 => matches!(n.0, s::include_q | s::exclude_q | s::key_q | s::has_key_q | s::manhattan | s::push | s::add | s::delete | s::starts_with_q | s::start_with_q | s::ends_with_q | s::end_with_q | s::is_a_q | s::gcd | s::index),
         _ => false,
     }
@@ -30,8 +30,8 @@ fn hot0(i: &Interp, r: &Value, n: u32) -> Option<Value> {
             Vec2(v) => { let step = |dx: i64, dy: i64| match (v.x.get(), v.y.get()) { (Num::I(x), Num::I(y)) => Some(Value::vi(x.checked_add(dx)?, y.checked_add(dy)?)), _ => None }; match n { s::x => v.x.get().v(), s::y => v.y.get().v(), s::left => step(-1, 0)?, s::right => step(1, 0)?, s::up => step(0, -1)?, s::down => step(0, 1)?, s::dup | s::clone => Value::vec2(v.x.get(), v.y.get()), _ => return None } }
             Int(x) => match n { s::even_q => Bool(x & 1 == 0), s::odd_q => Bool(x & 1 != 0), s::zero_q => Bool(*x == 0), s::positive_q => Bool(*x > 0), s::negative_q => Bool(*x < 0), s::abs => Int(x.checked_abs()?), s::to_i | s::floor | s::ord | s::dup | s::clone => Int(*x), s::succ => Int(x.checked_add(1)?), s::pred => Int(x.checked_sub(1)?), s::to_s => Value::string(x.to_string()), _ => return None },
             Arr(l) => match n {
-                s::first => l.borrow().first().cloned().unwrap_or(Nil), s::last => l.borrow().last().cloned().unwrap_or(Nil), s::second => l.borrow().get(1).cloned().unwrap_or(Nil), s::pop => l.borrow_mut().pop().unwrap_or(Nil),
-                s::sum => Int(crate::interp::int_sum(&l.borrow())?), s::max | s::min => best(&l.borrow(), n == s::max)?, s::dup | s::clone => Value::arr(l.borrow().clone()), s::keys => Value::arr((0..l.borrow().len() as i64).map(Int).collect()), _ => return None,
+                s::first => l.borrow().first().cloned().unwrap_or(Nil), s::last => l.borrow().last().cloned().unwrap_or(Nil), s::second => l.borrow().get(1).cloned().unwrap_or(Nil), s::pop => l.borrow_mut().pop().unwrap_or(Nil), s::shift => l.borrow_mut().shift().unwrap_or(Nil),
+                s::sum => Int(crate::interp::int_sum(&l.borrow())?), s::max | s::min => best(&l.borrow(), n == s::max)?, s::dup | s::clone => Value::arr(l.borrow().to_vec()), s::keys => Value::arr((0..l.borrow().len() as i64).map(Int).collect()), _ => return None,
             },
             Hash(h) => match n { s::keys => Value::arr(h.m.borrow().iter().map(|x| x.0.clone()).collect()), s::values => Value::arr(h.m.borrow().iter().map(|x| x.1.clone()).collect()), s::dup | s::clone => i.dup(r), _ => return None },
             Set(_) if matches!(n, s::dup | s::clone) => i.dup(r),
@@ -51,7 +51,7 @@ fn hot1(r: &Value, n: u32, a: &Value) -> Option<Value> {
             s::include_q | s::exclude_q => Bool(l.borrow().iter().any(|x| x == a) == (n == s::include_q)), s::push => { l.borrow_mut().push(a.clone()); r.clone() } s::index => l.borrow().iter().position(|x| x == a).map_or(Nil, |i| Int(i as i64)), _ => return None,
         },
         Vec2(v) => match (n, a) { (s::manhattan, Vec2(w)) => match (v.x.get(), v.y.get(), w.x.get(), w.y.get()) { (Num::I(x), Num::I(y), Num::I(p), Num::I(q)) => Int(x.checked_sub(p)?.checked_abs()?.checked_add(y.checked_sub(q)?.checked_abs()?)?), _ => return None }, _ => return None },
-        Str(t) => { let Str(p) = a else { return None }; if Rc::ptr_eq(t, p) { return None; } let (t, p) = (t.s.borrow(), p.s.borrow()); match n { s::include_q => Bool(t.contains(&**p)), s::exclude_q => Bool(!t.contains(&**p)), s::start_with_q | s::starts_with_q => Bool(t.starts_with(&**p)), s::end_with_q | s::ends_with_q => Bool(t.ends_with(&**p)), _ => return None } }
+        Str(t) => { let Str(p) = a else { return None }; if Rc::ptr_eq(t, p) { return None; } let (t, p) = (t.s.borrow(), p.s.borrow()); match n { s::include_q => Bool(crate::find::find(&t, &p).is_some()), s::exclude_q => Bool(crate::find::find(&t, &p).is_none()), s::start_with_q | s::starts_with_q => Bool(t.starts_with(&**p)), s::end_with_q | s::ends_with_q => Bool(t.ends_with(&**p)), _ => return None } }
         _ => return None,
     })
 }
@@ -69,6 +69,7 @@ impl Interp {
         let recv: &Value = if by_ref { Self::local(rn, env).unwrap() } else { own = self.eval(rn, env, fr)?; &own };
         let Some(an) = an else {
             if self.core_only(recv, c.name, &c.site) { if let Some(v) = hot0(self, recv, c.name.0) { return Ok(v); } }
+            if let Some(v) = self.attr(recv, c) { return Ok(v); }
             let recv = recv.clone(); if line < SYSTEM { self.line.set(line); }
             return self.dispatch(c, &recv, &[], None, fr);
         };

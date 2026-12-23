@@ -1,0 +1,35 @@
+require 'digest'
+# random operations, the state after each step goes into a checksum
+# compared with Ruby: every way to change a list
+class Rnd; def initialize(s); @s = s; end; def n(m); @s = (@s * 1103515245 + 12345) % 2147483648; (@s / 7) % m; end; end
+r = Rnd.new(42)
+l = []
+sum = 0
+20000.times do |i|
+  case r.n(16)
+  when 0, 1, 2, 3 then l.push(i)
+  when 4, 5, 6 then x = l.shift; sum += x || 1
+  when 7 then x = l.pop; sum += x || 2
+  when 8 then l.unshift(i)
+  when 9 then l.insert(r.n(l.size + 1), i)
+  when 10 then l.delete_at(r.n(l.size)) if l.size > 0
+  when 11 then l.concat([i, i + 1])
+  when 12 then sum += (l.shift(2).sum)
+  when 13 then l[r.n(l.size)] = i if l.size > 0
+  when 14 then l = l[1..] || [] if r.n(9) == 0
+  when 15 then l.clear if r.n(400) == 0
+  end
+  sum = (sum * 31 + l.size + (l.first || 7) + (l.last || 9)) % 1000000007
+end
+puts sum
+puts l.size
+q = (1..100).to_a
+60.times { q.shift }
+p q, q == (61..100).to_a, q.hash == (61..100).to_a.hash, q.reverse.first(3), q.sort.last, q + [1], q.dup.push(5).size
+q.unshift(0); p q[0..2]; q[0, 3] = [9]; p q[0..2]; p q.pop, q.size
+a = [1, 2, 3]; a.shift; a.shift; a.shift; p a.shift, a.pop, a, a.empty?, a.first
+a << 4; p a
+[0, 1, -1, 5, -255, 2147483647, 9223372036854775807, -9223372036854775808].each { |n| p [n.to_s(2), n.to_s(16), n.to_s(36), n.to_s(7)] }
+%w[1 12345678901234567890123456789012345678901 999999999999999999999999999999999999999999999999999999 000000000000000000000000000000000000000000000000017 -1000000000000000000000000000000000000000000000000000000000001].each { |s| p s.to_i, s.to_i + 1 }
+b = (1..400).map { |i| (i * 7 % 10).to_s }.join; p b.to_i.to_s == b, b.to_i % 1000003, "#{b}xyz".to_i == b.to_i, ("1_000" * 1).to_i
+['', 'a', 'abc', 'x' * 55, 'x' * 56, 'y' * 64, 'z' * 1000].each { |s| puts Digest::MD5.hexdigest(s) }

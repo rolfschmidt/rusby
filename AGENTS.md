@@ -40,6 +40,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | `src/value.rs` | Values, symbols, ordered hash |
 | `src/regex.rs`, `src/z3.rs`, `src/parallel.rs`, `src/intloop.rs`, `src/bigint.rs`, `src/decimal.rs`, `src/json.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, Z3, forked workers, integer loops, big integers, BigDecimal, JSON, puzzle input, RSpec converter, small-object allocator |
 | `src/errors.rs` | Error messages with source line, open block, call chain and suggestions |
+| `src/list.rs`, `src/find.rs` | Storage of a list, text search with SIMD |
 | `src/hot.rs` | Short way for frequent core methods |
 | `src/doc.rs` | `rusby doc`, shows the reference of the README, which is compiled into the binary |
 | `build.rs` | Turns every `s::name` in the sources into a symbol number. `_q` means `?`, `_x` means `!`, `op_add` means `+` |
@@ -51,6 +52,8 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - String keys and vector keys are frozen, so they can be shared and strings remember their hash.
 - `exec` runs statements whose value nobody needs.
 - Frequent core methods with at most one argument have a short way in `src/hot.rs`. It only looks at receiver and argument, so no reference counts change. Everything else goes through `src/builtins.rs`.
+- Expressions of integers, attributes and list entries are calculated in one go (`calc` in `src/interp.rs`). It has no side effects, so it can give up at any point.
+- Taking elements off the front of a list only moves its start (`src/list.rs`).
 - Operators have short ways too, until a script defines one for a built-in type (`redef`).
 - `return x` and `next x` at the end of a body become plain values, guards like `next if a` become a branch (`tail` in the parser).
 - A method without blocks reuses its call frame, arguments go straight into its variables.
@@ -65,7 +68,7 @@ Measure with `perf` before adding another one.
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt` and `bigint.txt` are the output of Ruby with `helper.rb`, so these three
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt` and `search.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

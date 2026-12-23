@@ -62,7 +62,7 @@ impl Clone for Value {
     #[inline(always)] fn clone(&self) -> Value { match self { Nil => Nil, Int(i) => Int(*i), Bool(b) => Bool(*b), Float(f) => Float(*f), Sym(s) => Sym(*s), _ => self.share() } }
 }
 pub enum Value {
-    Nil, Bool(bool), Int(i64), Float(f64), Sym(Id), Str(Rc<StrT>), Arr(Rc<RefCell<Vec<Value>>>), Hash(Rc<HashObj>), Set(Rc<HashObj>),
+    Nil, Bool(bool), Int(i64), Float(f64), Sym(Id), Str(Rc<StrT>), Arr(Rc<RefCell<crate::list::List>>), Hash(Rc<HashObj>), Set(Rc<HashObj>),
     Vec2(Rc<Vec2T>), Range(Rc<(Value, Value, bool)>), Proc(Rc<ProcT>), Regex(Rc<RegexT>), Obj(Rc<ObjT>), Class(Rc<ClassT>), Heap(Rc<HeapObj>),
     Enum(Rc<EnumT>), Match(Rc<MatchObj>), Z3(Rc<crate::z3::Z3T>),
     /// Integer beyond 64 bits. Smaller ones are always `Int`.
@@ -261,7 +261,7 @@ impl Value {
     pub fn frozen(x: &str) -> Value { let v = Value::str(x); if let Str(s) = &v { s.frozen.set(true); } v }
     pub fn str(x: &str) -> Value { Value::string(x.to_string()) }
     pub fn string(x: String) -> Value { Str(Rc::new(StrT { s: RefCell::new(x), ascii: Cell::new(0), frozen: Cell::new(false), hash: Cell::new(0) })) }
-    pub fn arr(v: Vec<Value>) -> Value { Arr(Rc::new(RefCell::new(v))) }
+    pub fn arr(v: Vec<Value>) -> Value { Arr(Rc::new(RefCell::new(v.into()))) }
     pub fn hash(m: OMap) -> Value { Hash(Rc::new(HashObj::new(m, false))) }
     pub fn set(m: OMap) -> Value { Set(Rc::new(HashObj::new(m, false))) }
     pub fn set_of(i: impl IntoIterator<Item = Value>) -> Value { let mut m = OMap::default(); for x in i { m.insert(x, Nil); } Value::set(m) }

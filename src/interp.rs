@@ -38,6 +38,9 @@ use crate::value::ClassT;
 type E<'a> = &'a Rc<Env>;
 type F<'a> = &'a Rc<Frame>;
 
+/// A single plain index.
+fn one(l: &[Node]) -> bool { l.len() == 1 && !matches!(l[0].k, N::Splat(_) | N::Kwargs(_) | N::DSplat(_)) }
+
 impl Interp {
     pub fn new(script: PathBuf) -> Interp {
         let mut core: Vec<Rc<ClassT>> = vec![];
@@ -105,6 +108,12 @@ impl Interp {
     }
     #[inline] pub fn key_of(&self, v: &Value) -> u32 { match v { Class(c) => c.id | SINGLETON, _ => self.class_of(v).id } }
     pub fn find(&self, v: &Value, name: Id) -> Option<Rc<Method>> { self.lookup(self.key_of(v), v, self.class_of(v), name) }
+    /// Value of an attribute or a field of a Struct, read without a call.
+    #[inline] pub fn attr(&self, v: &Value, c: &Call) -> Option<Value> {
+        let Obj(o) = v else { return None }; if !c.simple || !c.args.is_empty() || !matches!(c.blk, BlockArg::None) { return None; }
+        if c.site.key.get() != (self.key_of(v), self.ver.get()) { self.find_site(v, c.name, &c.site); }
+        match &*c.site.m.borrow() { Some(m) => if let MBody::Get(s) = &m.body { Some(o.get(*s)) } else { None }, None => if o.class.has_field(c.name) { Some(o.get(c.name)) } else { None } }
+    }
     #[inline]
     pub fn core_only(&self, v: &Value, name: Id, site: &Site) -> bool { if site.key.get() == (self.key_of(v), self.ver.get()) { return site.core.get(); } self.find_site(v, name, site).is_none() }
     #[inline]
@@ -144,8 +153,10 @@ impl Interp {
     }
     #[inline] fn frame(&self, m: &Rc<Method>, c: &Code, r: &Value, a: &[Value], b: Option<&Rc<ProcT>>) -> Rc<Frame> {
         // the frame of a call without blocks looks the same every time, as long as the receiver is the same
-        let again = c.leaf && b.is_none() && !c.zsuper && match r { Class(_) => true, Obj(o) => o.class.id == 0, _ => false };
-        if again { if let Some(f) = &*m.frame.borrow() { if match (&f.self_, r) { (Class(x), Class(y)) => Rc::ptr_eq(x, y), (Obj(x), Obj(y)) => Rc::ptr_eq(x, y), _ => false } { return f.clone(); } } }
+        let again = c.leaf && b.is_none() && !c.zsuper && match r { Class(_) => true, Obj(_) => true, _ => false };
+        if again { if let Some(f) = &mut *m.frame.borrow_mut() { if match (&f.self_, r) { (Class(x), Class(y)) => Rc::ptr_eq(x, y), (Obj(x), Obj(y)) => Rc::ptr_eq(x, y), _ => false } { return f.clone(); }
+            // nobody holds it any more, so it can serve another object
+            if let (Some(x), Obj(_)) = (Rc::get_mut(f), r) { x.self_ = r.clone(); return f.clone(); } } }
         let f = Rc::new(Frame { self_: r.clone(), cref: m.cref.clone(), block: b.cloned(), id: self.id(), meth: Some(m.clone()), args: if c.zsuper { a.to_vec() } else { vec![] }, public_def: true });
         if again { *m.frame.borrow_mut() = Some(f.clone()); }
         f
@@ -189,7 +200,7 @@ impl Interp {
         let npos = p.req.len() + p.post.len();
         let mut kw = OMap::default();
         if has_kw { if let Some(Hash(h)) = args.last() { if h.kw.get() || (!strict && args.len() > npos) { kw = h.m.borrow().clone(); args.pop(); } } }
-        if !strict && args.len() == 1 && (npos + p.opt.len() > 1 || (npos + p.opt.len() == 1 && (p.rest.is_some() || p.trailing_comma))) { if let Arr(l) = &args[0] { let l = l.borrow().clone(); args = l; } }
+        if !strict && args.len() == 1 && (npos + p.opt.len() > 1 || (npos + p.opt.len() == 1 && (p.rest.is_some() || p.trailing_comma))) { if let Arr(l) = &args[0] { let l = l.borrow().to_vec(); args = l; } }
         if strict && (args.len() < npos || (p.rest.is_none() && args.len() > npos + p.opt.len())) { return self.err("ArgumentError", format!("wrong number of arguments (given {}, expected {})", args.len(), npos)); }
         let mut it = 0;
         for t in &p.req { self.bind_pt(t, env, args.get(it).cloned().unwrap_or(Nil))?; it += 1; }
@@ -209,7 +220,7 @@ impl Interp {
             PT::Slot(i) => env.set(*i as usize, v),
             PT::Rest(_) => {}
             PT::Nested(l) => {
-                let a = match &v { Arr(a) => a.borrow().clone(), Nil => vec![], Vec2(p) => vec![p.x.get().v(), p.y.get().v()], _ => vec![v] };
+                let a = match &v { Arr(a) => a.borrow().to_vec(), Nil => vec![], Vec2(p) => vec![p.x.get().v(), p.y.get().v()], _ => vec![v] };
                 let r = l.iter().position(|x| matches!(x, PT::Rest(_)));
                 for (i, t) in l.iter().enumerate() {
                     match (r, t) {
@@ -306,6 +317,8 @@ impl Interp {
     }
     #[inline(never)]
     fn eval_call(&self, c: &Call, line: u32, env: E, fr: F) -> Res {
+        let v = match &c.recv { None => Some(&fr.self_), Some(n) => Self::local(n, env) };
+        if let Some(v) = v { if let Some(v) = self.attr(v, c) { return Ok(v); } }
         if let (Some(rn), true) = (&c.recv, c.args.is_empty()) { if let Some(v) = self.shortcut(c, rn, env, fr)? { return Ok(v); } }
         let r;
         let recv: &Value = match &c.recv { None => &fr.self_, Some(n) => { r = self.eval(n, env, fr)?; &r } };
@@ -435,12 +448,24 @@ impl Interp {
                 fr.cref.consts.borrow_mut().insert(*s, v); self.bump();
             }
             N::AttrAsgn(b, n, safe) => { let r = self.eval(&b.0, env, fr)?; if *safe && matches!(r, Nil) { return Ok(()); } self.send(&r, *n, &[v], None)?; }
+            N::IdxAsgn(b) if one(&b.1) => { let r = self.eval(&b.0, env, fr)?; let k = self.eval(&b.1[0], env, fr)?; self.put(&r, k, v)?; }
             N::IdxAsgn(b) => { let r = self.eval(&b.0, env, fr)?; let mut a = self.args(&b.1, env, fr)?; a.push(v); self.idx_set(&r, a)?; }
             N::MLhs(l) => self.destructure(l, v, env, fr)?,
             N::Splat(t) => self.assign(t, v, env, fr)?,
             _ => {}
         }
         Ok(())
+    }
+    /// `r[k] = v`
+    #[inline] fn put(&self, r: &Value, k: Value, v: Value) -> Res<()> {
+        if !self.redef.get() {
+            match (r, &k) {
+                (Hash(h), _) => { h.put(k, v); return Ok(()); }
+                (Arr(x), Int(i)) if *i >= 0 && (*i as usize) < x.borrow().len() => { let _o = std::mem::replace(&mut x.borrow_mut()[*i as usize], v); return Ok(()); }
+                _ => {}
+            }
+        }
+        self.idx_set(r, vec![k, v])
     }
     fn idx_set(&self, r: &Value, mut a: Vec<Value>) -> Res<()> {
         if !self.redef.get() && a.len() == 2 {
@@ -453,7 +478,7 @@ impl Interp {
         self.send(r, Sym2(s::op_idxset), &a, None).map(|_| ())
     }
     fn destructure(&self, l: &[Node], v: Value, env: E, fr: F) -> Res<()> {
-        let a = match &v { Arr(a) => a.borrow().clone(), Nil => vec![], Vec2(_) => vec![v], _ => vec![v] };
+        let a = match &v { Arr(a) => a.borrow().to_vec(), Nil => vec![], Vec2(_) => vec![v], _ => vec![v] };
         let sp = l.iter().position(|n| matches!(n.k, N::Splat(_)));
         for (i, t) in l.iter().enumerate() {
             match sp {
@@ -469,6 +494,10 @@ impl Interp {
         let get = |v: Value, f: &mut dyn FnMut(Value) -> Res<Option<Value>>| -> Res<(Value, Option<Value>)> { let o = v.clone(); let n = f(v)?; Ok((o, n)) };
         match &t.k {
             N::IdxAsgn(b) => {
+                if one(&b.1) {
+                    let r = self.eval(&b.0, env, fr)?; let k = self.eval(&b.1[0], env, fr)?; let cur = self.index(&r, k.clone(), &Site::default())?;
+                    let (o, n) = get(cur, f)?; if let Some(n) = n { self.put(&r, k, n.clone())?; return Ok(n); } return Ok(o);
+                }
                 let r = self.eval(&b.0, env, fr)?; let mut a = self.args(&b.1, env, fr)?;
                 let cur = if a.len() == 1 { self.index(&r, a[0].clone(), &Site::default())? } else { self.send(&r, Sym2(s::op_idx), &a, None)? };
                 let (o, n) = get(cur, f)?; if let Some(n) = n { a.push(n.clone()); self.idx_set(&r, a)?; return Ok(n); } Ok(o)
@@ -511,6 +540,7 @@ impl Interp {
             N::Seq(l) => { let (last, init) = l.split_last().unwrap(); for x in init { self.exec(x, env, fr)?; } self.eval(last, env, fr) }
             N::LAsgn(0, i, v) => { let v = self.eval(v, env, fr)?; env.set(*i as usize, v.clone()); Ok(v) }
             N::Not(e) => Ok(Bool(!self.test(e, env, fr)?)),
+            N::IVar(s) => Ok(match &fr.self_ { Obj(o) => o.get(*s), x => self.iv_get(x, *s) }),
             N::Nil => Ok(Nil),
             N::OpAsgn(b, op) => {
                 if let (N::LAsgn(0, i, _), Some(y)) = (&b.0.k, Self::peek(&b.1, env)) {
@@ -543,9 +573,21 @@ impl Interp {
             N::If(b) => return if self.test(&b.0, env, fr)? { self.exec(&b.1, env, fr) } else { self.exec(&b.2, env, fr) },
             N::Seq(l) => for x in l { self.exec(x, env, fr)?; },
             N::Nil => {}
+            N::IAsgn(s, v) => { let v = self.eval(v, env, fr)?; self.iv_set(&fr.self_, *s, v)?; }
+            N::IdxAsgn(b) if one(&b.1) => { let r = self.eval(&b.0, env, fr)?; let k = self.eval(&b.1[0], env, fr)?; let v = self.eval(&b.2, env, fr)?; self.mark(n); self.put(&r, k, v)?; }
+            N::MAsgn(l, v) => return self.exec_multi(n, l, v, env, fr),
             _ => self.eval(n, env, fr)?.discard(),
         }
         Ok(())
+    }
+    /// `a, b = b, a` without a list in between.
+    #[inline(never)] fn exec_multi(&self, n: &Node, l: &[Node], v: &Node, env: E, fr: F) -> Res<()> {
+        if let N::Array(r) = &v.k { if r.len() == l.len() && l.len() <= 4 && !l.iter().any(|x| matches!(x.k, N::MLhs(_) | N::Splat(_))) && !r.iter().any(|x| matches!(x.k, N::Splat(_) | N::Kwargs(_) | N::DSplat(_))) {
+            let mut t = [Nil, Nil, Nil, Nil]; for (t, x) in t.iter_mut().zip(r) { *t = self.eval(x, env, fr)?; }
+            for (t, x) in t.into_iter().zip(l) { self.assign(x, t, env, fr)?; }
+            return Ok(());
+        } }
+        self.eval_more(n, env, fr).map(|_| ())
     }
     /// Reference to a local variable. Only valid until the next evaluation.
     #[inline(always)] pub fn local<'a>(n: &Node, env: E<'a>) -> Option<&'a Value> { match &n.k { N::LVar(0, i) => env.peek(*i as usize), N::LVar(1, i) => env.parent.as_ref().unwrap().peek(*i as usize), _ => None } }
@@ -564,6 +606,35 @@ impl Interp {
         self.mark(n);
         self.index(&r, i, site)
     }
+    /// Calculates an expression that only consists of integers in one go. It has no side effects, so whenever something
+    /// else turns up the answer is None and the general way starts from the beginning.
+    fn calc(&self, n: &Node, env: E, fr: F) -> Option<i64> {
+        let i = |v: &Value| if let Int(x) = v { Some(*x) } else { None };
+        let field = |o: &ObjT, s: Id| o.iv.borrow().iter().find(|x| x.0 == s).and_then(|x| i(&x.1));
+        match &n.k {
+            N::LVar(..) => Self::peek(n, env), N::Lit(v) => i(v),
+            N::Bin(op, b, _) => {
+                let (x, y) = (self.calc(&b.0, env, fr)?, self.calc(&b.1, env, fr)?);
+                match op { Op::Add => x.checked_add(y), Op::Sub => x.checked_sub(y), Op::Mul => x.checked_mul(y), Op::Div if y > 0 => Some(x.div_euclid(y)), Op::Mod if y > 0 => Some(x.rem_euclid(y)), Op::And => Some(x & y), Op::Or => Some(x | y), Op::Xor => Some(x ^ y), _ => None }
+            }
+            N::IVar(s) => if let Obj(o) = &fr.self_ { field(o, *s) } else { None },
+            N::Idx(b, _) if !self.redef.get() => { let Some(Arr(a)) = Self::local(&b.0, env) else { return None }; let j = self.calc(&b.1, env, fr)?; let a = a.borrow(); i(a.get((if j < 0 { j + a.len() as i64 } else { j }) as usize)?) }
+            N::Call(c) if c.simple && c.args.is_empty() && matches!(c.blk, BlockArg::None) => {
+                if let (Some(r), s::abs) = (&c.recv, c.name.0) { let x = self.calc(r, env, fr)?; return if self.core_only(&Int(x), c.name, &c.site) { x.checked_abs() } else { None }; }
+                let v = match &c.recv { None => &fr.self_, Some(r) => Self::local(r, env)? }; let Obj(o) = v else { return None };
+                if c.site.key.get() != (self.key_of(v), self.ver.get()) { self.find_site(v, c.name, &c.site); }
+                match &*c.site.m.borrow() { Some(m) => if let MBody::Get(s) = &m.body { field(o, *s) } else { None }, None => if o.class.has_field(c.name) { field(o, c.name) } else { None } }
+            }
+            _ => None,
+        }
+    }
+    /// Both sides of an operator with `calc`. Places where that does not work are not tried again and again.
+    #[inline] fn ints(&self, b: &(Node, Node), site: &Site, env: E, fr: F) -> Option<(i64, i64)> {
+        if site.miss.get() > 2 { return None; }
+        let r = self.calc(&b.0, env, fr).and_then(|x| Some((x, self.calc(&b.1, env, fr)?)));
+        if r.is_none() { site.miss.set(site.miss.get() + 1); }
+        r
+    }
     /// Integer value of a local variable or literal without cloning.
     #[inline(always)] fn peek(n: &Node, env: E) -> Option<i64> {
         match &n.k { N::Lit(Int(i)) => Some(*i), N::LVar(0, i) => if let Some(Int(x)) = env.peek(*i as usize) { Some(*x) } else { None }, N::LVar(1, i) => if let Some(Int(x)) = env.parent.as_ref().and_then(|e| e.peek(*i as usize)) { Some(*x) } else { None }, _ => None }
@@ -579,7 +650,11 @@ impl Interp {
     /// Evaluates a condition.
     #[inline] fn test(&self, n: &Node, env: E, fr: F) -> Res<bool> {
         match &n.k {
-            N::Bin(op, b, _) if matches!(op, Op::Lt | Op::Gt | Op::Le | Op::Ge | Op::Eq | Op::Ne) => if let (Some(x), Some(y)) = (Self::peek(&b.0, env), Self::peek(&b.1, env)) { return Ok(match op { Op::Lt => x < y, Op::Gt => x > y, Op::Le => x <= y, Op::Ge => x >= y, Op::Eq => x == y, _ => x != y }); },
+            N::Bin(op, b, site) if matches!(op, Op::Lt | Op::Gt | Op::Le | Op::Ge | Op::Eq | Op::Ne) => {
+                let c = |x: i64, y: i64| match op { Op::Lt => x < y, Op::Gt => x > y, Op::Le => x <= y, Op::Ge => x >= y, Op::Eq => x == y, _ => x != y };
+                if let (Some(x), Some(y)) = (Self::peek(&b.0, env), Self::peek(&b.1, env)) { return Ok(c(x, y)); }
+                return Ok(self.eval_bin(n, *op, b, site, env, fr)?.truthy());
+            }
             N::Not(e) => return Ok(!self.test(e, env, fr)?),
             N::And(b) => return Ok(self.test(&b.0, env, fr)? && self.test(&b.1, env, fr)?),
             N::Or(b) => return Ok(self.test(&b.0, env, fr)? || self.test(&b.1, env, fr)?),
@@ -606,6 +681,7 @@ impl Interp {
         e.set(i, new.clone()); Ok(Some(new))
     }
     #[inline(never)] fn eval_bin(&self, n: &Node, op: Op, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
+        if let Some((x, y)) = self.ints(b, site, env, fr) { if let Some(v) = Self::int_op(op, x, y) { return Ok(v); } }
         if let (N::Str(_, v), Op::Eq | Op::Ne, false) = (&b.1.k, op, self.redef.get()) {
             let hit = |l: &Value| -> Option<bool> { match l { Obj(_) | Z3(_) => None, l => Some((l == v) == (op == Op::Eq)) } };
             if let Some(l) = Self::local(&b.0, env) { if let Some(h) = hit(l) { return Ok(Bool(h)); } }
@@ -624,7 +700,6 @@ impl Interp {
             N::Str(x, _) => Ok(Value::str(x)),
             N::LVar(d, i) => { let mut e = env; for _ in 0..*d { e = e.parent.as_ref().unwrap(); } Ok(e.get(*i as usize)) }
             N::LAsgn(d, i, v) => { let v = self.eval(v, env, fr)?; let mut e = env; for _ in 0..*d { e = e.parent.as_ref().unwrap(); } e.set(*i as usize, v.clone()); Ok(v) }
-            N::IVar(s) => Ok(self.iv_get(&fr.self_, *s)),
             N::IAsgn(s, v) => { let v = self.eval(v, env, fr)?; self.iv_set(&fr.self_, *s, v.clone())?; Ok(v) }
             N::GVar(x) => { let nm = x.str(); if &*nm == "~" { return Ok(self.last.borrow().clone()); } if &*nm == "0" { return Ok(Value::str(&self.script.to_string_lossy())); } Ok(self.globals.borrow().get(x).cloned().unwrap_or(Nil)) }
             N::CVar(s) => match self.cvar(*s, fr) { Some(v) => Ok(v), None => self.err("NameError", format!("uninitialized class variable @@{}", s.str())) },
@@ -640,7 +715,7 @@ impl Interp {
                 self.mark(n);
                 match self.const_get(&fr.cref, *name) { Some(v) => { ver.set(self.ver.get()); *cell.borrow_mut() = v.clone(); Ok(v) } None => self.unknown("NameError", format!("uninitialized constant {}", name.str()), *name, &Nil) }
             }
-            N::DStr(p) => { let mut o = String::new(); for x in p { match &x.k { N::Str(t, _) => o.push_str(t), _ => { let v = self.eval(x, env, fr)?; self.to_s_into(&v, &mut o)?; } } } Ok(Value::string(o)) }
+            N::DStr(p) => { let mut o = String::with_capacity(24); for x in p { match &x.k { N::Str(t, _) => o.push_str(t), _ => { let v = self.eval(x, env, fr)?; self.to_s_into(&v, &mut o)?; } } } Ok(Value::string(o)) }
             N::DSym(p) => { let mut o = String::new(); for x in p { let v = self.eval(x, env, fr)?; self.to_s_into(&v, &mut o)?; } Ok(Value::sym(&o)) }
             N::Regex(p, f, cache) => {
                 if let Some(v) = &*cache.borrow() { return Ok(v.clone()); }
@@ -722,7 +797,7 @@ impl Interp {
                     let mut out = None;
                     for (cls, var, b) in rescues {
                         let mut hit = cls.is_empty() && matches!(&ex, Obj(o) if o.class.is_a(k::EXC as u32 + 1));
-                        for c in cls { let c = self.eval(c, env, fr)?; for c in if let Arr(a) = &c { a.borrow().clone() } else { vec![c] } { if self.case_eq(&c, &ex)? { hit = true; } } }
+                        for c in cls { let c = self.eval(c, env, fr)?; for c in if let Arr(a) = &c { a.borrow().to_vec() } else { vec![c] } { if self.case_eq(&c, &ex)? { hit = true; } } }
                         if hit { if let Some(v) = var { self.assign(v, ex.clone(), env, fr)?; } self.globals.borrow_mut().insert(intern("!"), ex.clone()); out = Some(self.eval(b, env, fr)); break; }
                     }
                     match out { Some(Err(e)) if matches!(*e, Ctrl::Retry) => continue, Some(x) => break x, None => break Err(Box::new(Ctrl::Raise(ex))) }

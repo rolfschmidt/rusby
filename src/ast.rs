@@ -8,7 +8,8 @@ pub struct Node { pub line: u32, pub k: N }
 /// Inline cache per call site: class and version for which `m` is valid.
 #[derive(Default)]
 pub struct Site { pub key: Cell<(u32, u32)>, /// no script method, the core has to do it
-    pub core: Cell<bool>, pub m: RefCell<Option<Rc<Method>>> }
+    pub core: Cell<bool>, /// how often `Interp::calc` could not help here
+    pub miss: Cell<u8>, pub m: RefCell<Option<Rc<Method>>> }
 
 pub enum BlockArg { None, Code(Rc<Code>), Pass(Box<Node>) }
 

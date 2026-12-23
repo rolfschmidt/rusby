@@ -40,6 +40,12 @@ class String
   end
 
   def rsub(pattern, replace)
+    if pattern.is_a?(String) && !replace.include?('\\')
+      pos = rindex(pattern)
+      return dup if !pos
+
+      return self[0...pos] + replace + self[(pos + pattern.size)..]
+    end
     pattern = Regexp.quote(pattern) if pattern.is_a?(String)
     sub(/(?s:.*)\K#{pattern}/, replace)
   end
