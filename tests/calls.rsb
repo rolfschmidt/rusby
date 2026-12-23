@@ -1,0 +1,97 @@
+# compared with Ruby: methods that only calculate, also when something else than integers turns up
+class Pos
+  attr_accessor :x, :y
+  def initialize(x, y); @x = x; @y = y; end
+  def dist(o); (x - o.x).abs + (self.y - o.y).abs; end
+  def far(a, b); (x - a).abs + (y - b).abs; end
+  def len; @len ||= far(0, 0); end
+  def big; x * 4611686018427387904; end
+  def in?(a, b); x >= a && x <= b && !(y == 3); end
+  def either?(a); x == a || y == a; end
+  def pick(a, b); a > b ? a : [b, x].max; end
+  def twice(a); far(a, a) + far(a, 0); end
+  def at(l, i); l[i]; end
+  def same(a); a; end
+  def neg(a); -a; end
+  def div(a); x / a; end
+  def missing(a); x + nope(a); end
+end
+a = Pos.new(3, -4)
+b = Pos.new(-2, 3)
+f = Pos.new(1.5, 2)
+3.times do |i|
+  p a.dist(b), a.far(i, 1), a.len, b.len, b.big, a.in?(1, 5), b.in?(-5, 5), a.either?(-4), a.either?(9)
+  p a.pick(1, 2), a.pick(9, 2), a.twice(i), a.at([1, 'z', nil], i), a.at([[1]], 0), a.same('q'), a.same(i), a.neg(i), a.div(2)
+  p f.dist(a), f.far(1, 1), f.len, f.big, f.in?(1, 2), f.pick(0, 1)
+end
+70.times { a.same(nil) }
+p a.same(5), a.same(5.5)
+begin
+  a.div(0)
+rescue ZeroDivisionError => e
+  puts e.message
+end
+begin
+  a.missing(1)
+rescue NoMethodError
+  puts 'no nope'
+end
+begin
+  a.far(1)
+rescue ArgumentError
+  puts 'arguments'
+end
+a.x = 10
+p a.dist(b), a.len
+class Pos
+  def far(a, b); a * b; end
+end
+p a.far(2, 3), a.twice(4), Pos.new(1, 1).len
+class Sub < Pos
+  def x; 100; end
+end
+s = Sub.new(1, 1)
+p s.dist(a), a.dist(s), s.in?(1, 5), [a, s, b].map { |q| q.dist(a) }
+def fact(n); n < 2 ? 1 : n * fact(n - 1); end
+def fib(n); n < 2 ? n : fib(n - 1) + fib(n - 2); end
+def odd2?(n); n == 0 ? false : even2?(n - 1); end
+def even2?(n); n == 0 ? true : odd2?(n - 1); end
+p fact(20), fact(25), fib(20), even2?(11), odd2?(11)
+def keep(n)
+  l = n + 1
+  [-> { l }, proc { l += 1 }]
+end
+g, h = keep(1), keep(5)
+h[1].call
+p g[0].call, h[0].call
+def rec(n, acc = [])
+  v = n * 2
+  rec(n - 1, acc) if n > 0
+  acc << v
+end
+p rec(4)
+def unset(n)
+  q = 5 if n > 0
+  q
+end
+p unset(1), unset(0)
+Item = Struct.new(:w, :h) do
+  def area; w * h; end
+  def fits?(o); w <= o.w && h <= o.h; end
+end
+i = Item.new(2, 3)
+p i.area, i.fits?(Item.new(3, 3)), i.fits?(Item.new(1, 9)), Item.new('a', 3).area
+class Integer
+  def abs; 7; end
+end
+p a.dist(b), Pos.new(1, 2).dist(b)
+p (1..300).to_a.sum, [2**62] * 9 == [2**62] * 9, ([2**62] * 9).sum, ([1] * 9 + [nil]).compact.sum, ([1] * 9 + [0.5]).sum, (-500..-1).to_a.sum, ([2**61, -2**61] * 8).sum
+s = 1234567.to_s(2)[-16..]
+s << 'ä'
+p s.size, s[-1], s.index('ä'), 12.to_s << 'ö', (12.to_s << 'ö').size, 'aäb'[1..].size
+r = [1, 2, 3].each { |x| next if x == 2; x += 1 }
+p r, 3.times { |x| x }, [3, 4].each_with_index { |x, k| break x * 10 if k == 1 }, (loop do break 7 end), 1.upto(3) { |x| x }
+t = [5, 6]
+t.each_index { |k| t[k] += k }
+t.each { |x| t.size > 4 ? break : t << x }
+p t

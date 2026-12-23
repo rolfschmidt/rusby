@@ -142,10 +142,10 @@ impl Interp {
     pub fn invoke(&self, m: &Rc<Method>, r: &Value, a: &[Value], b: Option<&Rc<ProcT>>) -> Res {
         match &m.body {
             MBody::Code(c) => {
-                let env = Env::new(c.nslots, None);
+                let env = Self::vars(m, c);
                 let fr = self.frame(m, c, r, a, b);
                 if c.params.plain == Some(a.len()) { for (i, v) in a.iter().enumerate() { env.set(i, v.clone()); } } else { self.bind(&c.params, &env, &fr, a, true, b)?; }
-                self.run_code(m, c, r, env, fr)
+                let x = self.run_code(m, c, r, &env, fr); Self::keep(m, env); x
             }
             MBody::Get(s) => Ok(match r { Obj(o) => o.get(*s), Class(c) => c.iv.borrow().iter().find(|x| x.0 == *s).map_or(Nil, |x| x.1.clone()), _ => Nil }),
             MBody::Set(s) => { let v = a.get(0).cloned().unwrap_or(Nil); self.iv_set(r, *s, v.clone())?; Ok(v) }
@@ -163,13 +163,17 @@ impl Interp {
         if again { *m.frame.borrow_mut() = Some(f.clone()); }
         f
     }
-    #[inline(always)] fn run_code(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: Rc<Env>, fr: Rc<Frame>) -> Res { from_raw(self.run_code_raw(m, c, r, env, fr)) }
-    #[inline(never)] fn run_code_raw(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: Rc<Env>, fr: Rc<Frame>) -> Raw { to_raw(self.run_code_body(m, c, r, env, fr)) }
-    #[inline(always)] fn run_code_body(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: Rc<Env>, fr: Rc<Frame>) -> Res {
+    /// Variables for a call, all nil.
+    #[inline] fn vars(m: &Method, c: &Code) -> Rc<Env> { match m.env.borrow_mut().take() { Some(e) => e, None => Env::new(c.nslots, None) } }
+    /// Keeps them for the next call, unless a block still uses them.
+    #[inline] fn keep(m: &Method, e: Rc<Env>) { if Rc::strong_count(&e) == 1 { e.reset(); *m.env.borrow_mut() = Some(e); } }
+    #[inline(always)] fn run_code(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Res { from_raw(self.run_code_raw(m, c, r, env, fr)) }
+    #[inline(never)] fn run_code_raw(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Raw { to_raw(self.run_code_body(m, c, r, env, fr)) }
+    #[inline(always)] fn run_code_body(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Res {
                 if self.depth.get() > 200_000 { return self.err("StandardError", "stack level too deep"); }
                 self.depth.set(self.depth.get() + 1);
                 let p2 = if m.name.0 == s::part2 { Some(self.part2.replace(true)) } else { None };
-                let res = self.eval(&c.body, &env, &fr);
+                let res = self.eval(&c.body, env, &fr);
                 if let Some(o) = p2 { self.part2.set(o); }
                 self.depth.set(self.depth.get() - 1);
                 let e = match res { Ok(v) => return Ok(v), Err(e) => e };
@@ -267,9 +271,12 @@ impl Interp {
     #[inline] pub fn call_item(&self, p: &Rc<ProcT>, a: Value, b: Option<Value>) -> Res {
         match b { None => self.call1(p, a), Some(b) => if p.takes_two() { self.call(p, &[a, b]) } else if let PBody::Native(_) = p.body { self.call(p, &[a, b]) } else { self.call1(p, Value::arr(vec![a, b])) } }
     }
-    #[inline(always)] pub fn call(&self, p: &Rc<ProcT>, a: &[Value]) -> Res { from_raw(self.call_raw(p, a)) }
-    #[inline(never)] fn call_raw(&self, p: &Rc<ProcT>, a: &[Value]) -> Raw { to_raw(self.call_body(p, a)) }
-    #[inline(always)] fn call_body(&self, p: &Rc<ProcT>, a: &[Value]) -> Res {
+    #[inline(always)] pub fn call(&self, p: &Rc<ProcT>, a: &[Value]) -> Res { from_raw(self.call_raw::<false>(p, a)) }
+    /// Calls a block whose result nobody needs.
+    #[inline(always)] pub fn run_block(&self, p: &Rc<ProcT>, a: &[Value]) -> Res<()> { from_raw(self.call_raw::<true>(p, a)).map(|v| v.discard()) }
+    #[inline(always)] pub fn run_item(&self, p: &Rc<ProcT>, a: Value, b: Option<Value>) -> Res<()> { if b.is_none() { self.run_block(p, std::slice::from_ref(&a)) } else { self.call_item(p, a, b).map(|_| ()) } }
+    #[inline(never)] fn call_raw<const VOID: bool>(&self, p: &Rc<ProcT>, a: &[Value]) -> Raw { to_raw(self.call_body::<VOID>(p, a)) }
+    #[inline(always)] fn call_body<const VOID: bool>(&self, p: &Rc<ProcT>, a: &[Value]) -> Res {
         match &p.body {
             PBody::Native(f) => f(self, a),
             PBody::Sym(n) => { if a.is_empty() { return self.err("ArgumentError", "no receiver given"); } self.send(&a[0], *n, &a[1..], None) }
@@ -280,7 +287,7 @@ impl Interp {
                 let fr = p.frame.as_ref().unwrap();
                 if plain { for (i, v) in a.iter().enumerate() { env.set(i, v.clone()); } } else if c.params.plain == Some(1) && !p.lambda { if let Some(v) = a.get(0) { env.set(0, v.clone()); } } else { self.bind(&c.params, &env, fr, a, p.lambda, None)?; }
                 let r = loop {
-                    let r = self.eval(&c.body, &env, fr);
+                    let r = if VOID { self.exec(&c.body, &env, fr).map(|_| Nil) } else { self.eval(&c.body, &env, fr) };
                     let Err(e) = r else { break r };
                     match *e {
                         Ctrl::Next(v) => break Ok(v), Ctrl::Redo => continue, Ctrl::Return(i, v) if p.lambda && i == p.tag => break Ok(v),
@@ -357,11 +364,15 @@ impl Interp {
             if let Some(m) = found {
                 if let (MBody::Get(s), Obj(o), true) = (&m.body, recv, c.args.is_empty()) { return Ok(o.get(*s)); }
                 if let MBody::Code(code) = &m.body { if let (Some(l), false) = (&code.params.slots, code.zsuper) { if l.len() == c.args.len() {
-                    let new = Env::new(code.nslots, None);
+                    if code.pure > 0 && b.is_none() && c.site.miss.get() < 60 {
+                        if let Some(x) = self.calc_method(&m, code, c, recv, env, &fr.self_) { c.site.miss.set(0); return Ok(if code.pure == 2 { Bool(x != 0) } else { Int(x) }); }
+                        c.site.miss.set(c.site.miss.get() + 1);
+                    }
+                    let new = Self::vars(&m, code);
                     for (i, n) in l.iter().zip(&c.args) { new.set(*i as usize, self.eval(n, env, fr)?); }
                     self.exact.set(false); if line < SYSTEM { self.line.set(line); }
                     let nf = self.frame(&m, code, recv, &[], b.as_ref());
-                    let r = self.run_code(&m, code, recv, new, nf);
+                    let r = self.run_code(&m, code, recv, &new, nf); Self::keep(&m, new);
                     return end_break(r, b.as_ref());
                 } } }
             }
@@ -399,12 +410,12 @@ impl Interp {
         let key = |n: &Node| if let N::Lit(Sym(s)) = &n.k { *s } else { Id(u32::MAX) };
         if code.zsuper || p.req.len() != pos.len() || !p.opt.is_empty() || p.rest.is_some() || !p.post.is_empty() || p.kwrest.is_some() || p.block.is_some() || p.req.iter().any(|x| !matches!(x, PT::Slot(_)))
             || !kw.iter().all(|x| p.kw.iter().any(|q| q.0 == key(&x.0))) || !p.kw.iter().all(|q| q.2.is_some() || kw.iter().any(|x| key(&x.0) == q.0)) { return Ok(None); }
-        let new = Env::new(code.nslots, None);
+        let new = Self::vars(&m, code);
         for (n, t) in pos.iter().zip(&p.req) { if let PT::Slot(i) = t { new.set(*i as usize, self.eval(n, env, fr)?); } }
         for (k, v) in kw { let v = self.eval(v, env, fr)?; let q = p.kw.iter().find(|q| q.0 == key(k)).unwrap(); new.set(q.1 as usize, v); }
         let nf = self.frame(&m, code, recv, &[], b);
         for q in &p.kw { if let Some(d) = &q.2 { if !kw.iter().any(|x| key(&x.0) == q.0) { let v = self.eval(d, &new, &nf)?; new.set(q.1 as usize, v); } } }
-        Ok(Some(self.run_code(&m, code, recv, new, nf)))
+        let r = self.run_code(&m, code, recv, &new, nf); Self::keep(&m, new); Ok(Some(r))
     }
     #[inline]
     pub fn dispatch(&self, c: &Call, recv: &Value, a: &[Value], b: Option<&Rc<ProcT>>, fr: F) -> Res {
@@ -620,7 +631,7 @@ impl Interp {
     #[inline(always)] fn eval_idx_body(&self, n: &Node, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
         if !self.redef.get() {
             // list[1] and hash[key] on a local variable, without touching the reference count
-            if let Some(Arr(a)) = Self::local(&b.0, env) { if let Some(i) = self.calc(&b.1, env, fr) { let a = a.borrow(); let j = if i < 0 { i + a.len() as i64 } else { i }; return Ok(if j < 0 { Nil } else { a.get(j as usize).cloned().unwrap_or(Nil) }); } }
+            if let Some(Arr(a)) = Self::local(&b.0, env) { if let Some(i) = self.calc(&b.1, env, &fr.self_) { let a = a.borrow(); let j = if i < 0 { i + a.len() as i64 } else { i }; return Ok(if j < 0 { Nil } else { a.get(j as usize).cloned().unwrap_or(Nil) }); } }
             if let N::Idx(o, _) = &b.0.k { if let Some(v) = self.nested(o, &b.1, env, fr) { return Ok(v); } }
             if let N::LVar(..) = b.0.k {
                 let t; let k = match &b.1.k { N::Str(_, v) => v, _ => { t = self.eval(&b.1, env, fr)?; &t } };
@@ -635,32 +646,66 @@ impl Interp {
     }
     /// Calculates an expression that only consists of integers in one go. It has no side effects, so whenever something
     /// else turns up the answer is None and the general way starts from the beginning.
-    fn calc(&self, n: &Node, env: E, fr: F) -> Option<i64> {
+    fn calc(&self, n: &Node, env: E, me: &Value) -> Option<i64> {
         let i = |v: &Value| if let Int(x) = v { Some(*x) } else { None };
         let field = |o: &ObjT, s: Id| o.iv.borrow().iter().find(|x| x.0 == s).and_then(|x| i(&x.1));
         match &n.k {
             N::LVar(..) => Self::peek(n, env), N::Lit(v) => i(v),
             N::Bin(op, b, _) => {
-                let (x, y) = (self.calc(&b.0, env, fr)?, self.calc(&b.1, env, fr)?);
+                let (x, y) = (self.calc(&b.0, env, me)?, self.calc(&b.1, env, me)?);
                 match op { Op::Add => x.checked_add(y), Op::Sub => x.checked_sub(y), Op::Mul => x.checked_mul(y), Op::Div if y > 0 => Some(x.div_euclid(y)), Op::Mod if y > 0 => Some(x.rem_euclid(y)), Op::And => Some(x & y), Op::Or => Some(x | y), Op::Xor => Some(x ^ y), _ => None }
             }
-            N::IVar(s) => if let Obj(o) = &fr.self_ { field(o, *s) } else { None },
-            N::Idx(b, _) if !self.redef.get() => { let Some(Arr(a)) = Self::local(&b.0, env) else { return None }; let j = self.calc(&b.1, env, fr)?; let a = a.borrow(); i(a.get((if j < 0 { j + a.len() as i64 } else { j }) as usize)?) }
+            N::IVar(s) => if let Obj(o) = me { field(o, *s) } else { None },
+            N::Idx(b, _) if !self.redef.get() => { let Some(Arr(a)) = Self::local(&b.0, env) else { return None }; let j = self.calc(&b.1, env, me)?; let a = a.borrow(); i(a.get((if j < 0 { j + a.len() as i64 } else { j }) as usize)?) }
             N::Call(c) if c.simple && c.args.is_empty() && matches!(c.blk, BlockArg::None) => {
-                if let (Some(r), s::abs) = (&c.recv, c.name.0) { let x = self.calc(r, env, fr)?; return if self.core_only(&Int(x), c.name, &c.site) { x.checked_abs() } else { None }; }
+                if let (Some(r), s::abs) = (&c.recv, c.name.0) { let x = self.calc(r, env, me)?; return if self.core_only(&Int(x), c.name, &c.site) { x.checked_abs() } else { None }; }
                 if let (Some(r), s::size | s::length | s::count) = (&c.recv, c.name.0) { if let Some(l @ Arr(a)) = Self::local(r, env) { return if self.core_only(l, c.name, &c.site) { Some(a.borrow().len() as i64) } else { None }; } }
-                let v = match &c.recv { None => &fr.self_, Some(r) => Self::local(r, env)? }; let Obj(o) = v else { return None };
-                if c.site.key.get() != (self.key_of(v), self.ver.get()) { self.find_site(v, c.name, &c.site); }
-                match &*c.site.m.borrow() { Some(m) => if let MBody::Get(s) = &m.body { field(o, *s) } else { None }, None => if o.class.has_field(c.name) { field(o, c.name) } else { None } }
+                self.calc_call(c, 1, env, me)
             }
+            N::Call(c) if c.simple => self.calc_call(c, 1, env, me),
+            N::MinMax(max, b, site) => { let (x, y) = (self.calc(&b.0, env, me)?, self.calc(&b.1, env, me)?); if self.core_only(&self.empty, Sym2(if *max { s::max } else { s::min }), site) { Some(if *max { x.max(y) } else { x.min(y) }) } else { None } }
+            N::If(b) => if self.check(&b.0, env, me)? { self.calc(&b.1, env, me) } else { self.calc(&b.2, env, me) },
+            N::OrAsgn(b) => if let (N::IAsgn(s, _), Obj(o)) = (&b.0.k, me) { field(o, *s) } else { None },
             _ => None,
         }
     }
+    /// Like `calc` for a condition.
+    fn check(&self, n: &Node, env: E, me: &Value) -> Option<bool> {
+        Some(match &n.k {
+            N::Bin(op, b, _) => { let (x, y) = (self.calc(&b.0, env, me)?, self.calc(&b.1, env, me)?); match op { Op::Lt => x < y, Op::Gt => x > y, Op::Le => x <= y, Op::Ge => x >= y, Op::Eq => x == y, Op::Ne => x != y, _ => return None } }
+            N::And(b) => self.check(&b.0, env, me)? && self.check(&b.1, env, me)?, N::Or(b) => self.check(&b.0, env, me)? || self.check(&b.1, env, me)?,
+            N::Not(e) => !self.check(e, env, me)?, N::True => true, N::False => false,
+            N::Call(c) if c.simple => self.calc_call(c, 2, env, me)? != 0,
+            _ => return None,
+        })
+    }
+    /// An attribute, a coordinate or a script method that only calculates. `kind` is the wanted result as in `Code::pure`.
+    fn calc_call(&self, c: &Call, kind: u8, env: E, me: &Value) -> Option<i64> {
+        if !matches!(c.blk, BlockArg::None) { return None; }
+        let v = match &c.recv { None => me, Some(Node { k: N::SelfV, .. }) => me, Some(r) => Self::local(r, env)? };
+        if let (Vec2(p), true, 1) = (v, c.args.is_empty(), kind) { let x = match c.name.0 { s::x => p.x.get(), s::y => p.y.get(), _ => return None }; return match x { Num::I(x) if self.core_only(v, c.name, &c.site) => Some(x), _ => None }; }
+        if c.site.key.get() != (self.key_of(v), self.ver.get()) { self.find_site(v, c.name, &c.site); }
+        let field = |s: Id| if let (Obj(o), true, 1) = (v, c.args.is_empty(), kind) { o.iv.borrow().iter().find(|x| x.0 == s).and_then(|x| if let Int(i) = x.1 { Some(i) } else { None }) } else { None };
+        let m = match &*c.site.m.borrow() {
+            Some(m) => match &m.body { MBody::Get(s) => return field(*s), MBody::Code(code) if code.pure == kind => m.clone(), _ => return None },
+            None => return if let Obj(o) = v { if o.class.has_field(c.name) { field(c.name) } else { None } } else { None },
+        };
+        if let MBody::Code(code) = &m.body { self.calc_method(&m, code, c, v, env, me) } else { None }
+    }
+    fn calc_method(&self, m: &Method, code: &Code, c: &Call, v: &Value, env: E, me: &Value) -> Option<i64> {
+        let l = code.params.slots.as_ref()?; if l.len() != c.args.len() || l.len() > 4 || self.depth.get() > 100_000 { return None; }
+        let mut a = [0; 4]; for (x, n) in a.iter_mut().zip(&c.args) { *x = self.calc(n, env, me)?; }
+        let new = Self::vars(m, code); for (i, x) in l.iter().zip(a) { new.set(*i as usize, Int(x)); }
+        self.depth.set(self.depth.get() + 1);
+        let r = if code.pure == 2 { self.check(&code.body, &new, v).map(|x| x as i64) } else { self.calc(&code.body, &new, v) };
+        self.depth.set(self.depth.get() - 1);
+        Self::keep(m, new); r
+    }
     /// Both sides of an operator with `calc`. Places where that does not work are not tried again and again.
     #[inline] fn ints(&self, b: &(Node, Node), site: &Site, env: E, fr: F) -> Option<(i64, i64)> {
-        if site.miss.get() > 2 { return None; }
-        let r = self.calc(&b.0, env, fr).and_then(|x| Some((x, self.calc(&b.1, env, fr)?)));
-        if r.is_none() { site.miss.set(site.miss.get() + 1); }
+        if site.miss.get() > 60 { return None; }
+        let r = self.calc(&b.0, env, &fr.self_).and_then(|x| Some((x, self.calc(&b.1, env, &fr.self_)?)));
+        site.miss.set(if r.is_none() { site.miss.get() + 1 } else { 0 });
         r
     }
     /// `list[i] += n` for integers, changes the entry in place. False if the general way is needed.
@@ -668,7 +713,7 @@ impl Interp {
         if self.redef.get() || !one(&t.1) { return false; }
         let kind = match op.0 { s::op_add => Op::Add, s::op_sub => Op::Sub, s::op_mul => Op::Mul, s::op_mod => Op::Mod, s::op_xor => Op::Xor, _ => return false };
         let Some(Arr(a)) = Self::local(&t.0, env) else { return false };
-        let (Some(i), Some(y)) = (self.calc(&t.1[0], env, fr), self.calc(v, env, fr)) else { return false };
+        let (Some(i), Some(y)) = (self.calc(&t.1[0], env, &fr.self_), self.calc(v, env, &fr.self_)) else { return false };
         let mut a = a.borrow_mut(); let i = if i < 0 { i + a.len() as i64 } else { i }; let Some(x) = a.get_mut(i as usize) else { return false };
         let new = if let Int(x) = x { Self::int_op(kind, *x, y) } else { None }; if let Some(n) = new { *x = n; true } else { false }
     }
@@ -677,13 +722,13 @@ impl Interp {
         let at = |n: i64, len: usize| (if n < 0 { n + len as i64 } else { n }) as usize;
         let key = |n: &'_ Node| -> Option<*const Value> { match &n.k { N::Lit(v) | N::Str(_, v) => Some(v as *const _), _ => Self::local(n, env).map(|v| v as *const _) } };
         let then = |v: &Value| match v {
-            Arr(l) => { let j = self.calc(last, env, fr)?; let l = l.borrow(); Some(l.get(at(j, l.len())).cloned().unwrap_or(Nil)) }
+            Arr(l) => { let j = self.calc(last, env, &fr.self_)?; let l = l.borrow(); Some(l.get(at(j, l.len())).cloned().unwrap_or(Nil)) }
             // nothing runs in between, so the key stays where it is
             Hash(h) => h.m.borrow().get(unsafe { &*key(last)? }).cloned(),
             _ => None,
         };
         match Self::local(&o.0, env)? {
-            Arr(a) => { let i = self.calc(&o.1, env, fr)?; let a = a.borrow(); then(a.get(at(i, a.len()))?) }
+            Arr(a) => { let i = self.calc(&o.1, env, &fr.self_)?; let a = a.borrow(); then(a.get(at(i, a.len()))?) }
             Hash(h) => then(h.m.borrow().get(unsafe { &*key(&o.1)? })?),
             _ => None,
         }
@@ -866,7 +911,7 @@ impl Interp {
                 r
             }
             N::Def(single, name, c) => {
-                let mk = |o: &Rc<ClassT>| Rc::new(Method { name: *name, body: MBody::Code(c.clone()), owner: o.id, cref: if o.id == 0 { fr.cref.clone() } else { o.clone() }, frame: Default::default() });
+                let mk = |o: &Rc<ClassT>| Rc::new(Method { name: *name, body: MBody::Code(c.clone()), owner: o.id, cref: if o.id == 0 { fr.cref.clone() } else { o.clone() }, frame: Default::default(), env: Default::default() });
                 if *single || !fr.public_def {
                     let Class(o) = &fr.self_ else { return self.err("TypeError", "singleton methods are only supported on classes") };
                     o.smethods.borrow_mut().insert(*name, mk(o));
@@ -969,5 +1014,15 @@ impl Interp {
     pub fn make_class(&self, name: Id, sup: Rc<ClassT>) -> Rc<ClassT> { new_class(self.id(), name, Some(sup), false, None) }
 }
 /// Sum of a list that only has plain integers.
-pub fn int_sum(l: &[Value]) -> Option<i64> { let mut t = 0i64; for x in l { let Int(x) = x else { return None }; t = t.checked_add(*x)?; } Some(t) }
+/// Sum of a list that only holds integers. Small numbers need no overflow check, then the compiler can use wide instructions.
+pub fn int_sum(l: &[Value]) -> Option<i64> {
+    if l.len() < 8 || l.len() > 1 << 16 { let mut t = 0i64; for x in l { let Int(x) = x else { return None }; t = t.checked_add(*x)?; } return Some(t); }
+    // a value is its kind and its content, one word each
+    let w = unsafe { std::slice::from_raw_parts(l.as_ptr() as *const [std::mem::MaybeUninit<u64>; 2], l.len()) };
+    let int = unsafe { *(&Int(0) as *const Value as *const u64) };
+    let mut other = 0; for x in w { other |= unsafe { x[0].assume_init() } ^ int; } if other != 0 { return None; }
+    let (mut t, mut big) = (0i64, 0i64); for x in w { let v = unsafe { x[1].assume_init() } as i64; t = t.wrapping_add(v); big |= v ^ (v >> 63); }
+    if big < 1 << 46 { return Some(t); }
+    let mut t = 0i64; for x in l { if let Int(x) = x { t = t.checked_add(*x)?; } } Some(t)
+}
 #[allow(non_snake_case)] #[inline(always)] pub fn Sym2(i: u32) -> Id { crate::value::Id(i) }

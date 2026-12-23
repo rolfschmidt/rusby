@@ -56,6 +56,9 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - Expressions of integers, attributes and list entries are calculated in one go (`calc` in `src/interp.rs`). It has no side effects, so it can give up at any point.
 - A copied hash or set shares its content until one of the two changes (`OMap`).
 - `map[y][x]` and `list[i] += n` work on the entry in place (`nested`, `op_entry`).
+- Methods that only calculate (`Code::pure`), such as `manhattan` or `overlaps?`, are done by `calc` without a call. If something else than an
+  integer turns up, the call runs the normal way. Other methods use their variables again (`vars`, `keep`).
+- `each`, `times` and similar run their block without a result (`run_block`).
 - Taking elements off the front of a list only moves its start (`src/list.rs`).
 - Operators have short ways too, until a script defines one for a built-in type (`redef`).
 - `return x` and `next x` at the end of a body become plain values, guards like `next if a` become a branch (`tail` in the parser).
@@ -76,7 +79,7 @@ Measure with `perf` before adding another one.
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt` and `copies.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt` and `calls.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

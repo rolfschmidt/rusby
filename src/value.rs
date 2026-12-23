@@ -87,7 +87,8 @@ impl ObjT {
 }
 
 pub enum MBody { Code(Rc<Code>), Get(Id), Set(Id), Core(Id), Proc(Rc<ProcT>) }
-pub struct Method { pub name: Id, pub body: MBody, pub owner: u32, pub cref: Rc<ClassT>, pub frame: RefCell<Option<Rc<Frame>>> }
+pub struct Method { pub name: Id, pub body: MBody, pub owner: u32, pub cref: Rc<ClassT>, pub frame: RefCell<Option<Rc<Frame>>>, /// variables of the last call, for the next one
+    pub env: RefCell<Option<Rc<Env>>> }
 
 pub struct ClassT {
     pub id: u32, pub name: Id, pub sup: Option<Rc<ClassT>>, pub module: bool, pub outer: Option<Rc<ClassT>>,
@@ -288,6 +289,10 @@ impl Value {
     pub fn frozen(x: &str) -> Value { let v = Value::str(x); if let Str(s) = &v { s.frozen.set(true); } v }
     pub fn str(x: &str) -> Value { Value::string(x.to_string()) }
     pub fn string(x: String) -> Value { Str(Rc::new(StrT { s: RefCell::new(x), ascii: Cell::new(0), frozen: Cell::new(false), hash: Cell::new(0) })) }
+    /// Text that is known to be plain ASCII, saves looking at it later.
+    pub fn ascii(x: String) -> Value { debug_assert!(x.is_ascii()); let v = Value::string(x); if let Str(s) = &v { s.ascii.set(1); } v }
+    /// A piece of `of`.
+    pub fn part(x: String, of: &StrT) -> Value { if of.is_ascii() { Value::ascii(x) } else { Value::string(x) } }
     pub fn arr(v: Vec<Value>) -> Value { Arr(Rc::new(RefCell::new(v.into()))) }
     pub fn hash(m: OMap) -> Value { Hash(Rc::new(HashObj::new(m, false))) }
     pub fn set(m: OMap) -> Value { Set(Rc::new(HashObj::new(m, false))) }

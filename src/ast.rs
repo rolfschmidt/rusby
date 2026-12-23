@@ -1,5 +1,5 @@
 //! Syntax tree with local variables already resolved to (depth, slot).
-use crate::value::{Id, Method, Value};
+use crate::value::{s, Id, Method, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -57,4 +57,29 @@ pub struct Params {
 }
 pub struct Code { pub params: Params, pub body: Node, pub nslots: usize, pub zsuper: bool,
     /// Contains no block and no lambda, so nobody can keep a reference to a running call.
-    pub leaf: bool }
+    pub leaf: bool,
+    /// The body only calculates: 1 with an integer as result, 2 with true or false. `Interp::calc` can do it without a call.
+    pub pure: u8 }
+impl Code {
+    pub fn kind(body: &Node) -> u8 { if is_int(body) { 1 } else if is_bool(body) { 2 } else { 0 } }
+}
+/// Forms that `Interp::calc` understands. Whether the values really are integers shows when it runs.
+fn is_int(n: &Node) -> bool {
+    match &n.k {
+        N::LVar(..) | N::IVar(_) | N::Lit(Value::Int(_)) => true,
+        N::Bin(op, b, _) => !matches!(op, Op::Lt | Op::Gt | Op::Le | Op::Ge | Op::Eq | Op::Ne | Op::Shl | Op::Shr) && is_int(&b.0) && is_int(&b.1),
+        N::MinMax(_, b, _) => is_int(&b.0) && is_int(&b.1),
+        N::Idx(b, _) => matches!(b.0.k, N::LVar(..)) && is_int(&b.1),
+        N::If(b) => is_bool(&b.0) && is_int(&b.1) && is_int(&b.2),
+        N::OrAsgn(b) => matches!(b.0.k, N::IAsgn(..)),
+        N::Call(c) => is_call(c) || c.name.0 == s::abs && c.simple && c.args.is_empty() && matches!(c.blk, BlockArg::None) && matches!(&c.recv, Some(r) if is_int(r)),
+        _ => false,
+    }
+}
+fn is_call(c: &Call) -> bool { c.simple && !c.safe && matches!(c.blk, BlockArg::None) && c.recv.as_ref().map_or(true, |r| matches!(r.k, N::LVar(..) | N::SelfV)) && c.args.iter().all(is_int) }
+fn is_bool(n: &Node) -> bool {
+    match &n.k {
+        N::Bin(op, b, _) => matches!(op, Op::Lt | Op::Gt | Op::Le | Op::Ge | Op::Eq | Op::Ne) && is_int(&b.0) && is_int(&b.1),
+        N::And(b) | N::Or(b) => is_bool(&b.0) && is_bool(&b.1), N::Not(e) => is_bool(e), N::True | N::False => true, N::Call(c) => is_call(c), _ => false,
+    }
+}
