@@ -42,7 +42,7 @@ impl Hasher for Fx {
 }
 pub type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug)] #[repr(u64)]
 pub enum Num { I(i64), F(f64) }
 impl Num {
     pub fn v(self) -> Value { match self { Num::I(i) => Value::Int(i), Num::F(f) => Value::Float(f) } }
@@ -82,6 +82,7 @@ impl MatchObj { pub fn g(&self, i: usize) -> Value { match self.c.get(i) { Some(
 pub struct HeapObj { pub v: RefCell<Vec<Value>>, pub keys: RefCell<Vec<Value>>, pub cmp: Option<Rc<ProcT>>, pub keyed: Option<bool> }
 pub struct ObjT { pub class: Rc<ClassT>, pub iv: RefCell<Vec<(Id, Value)>> }
 impl ObjT {
+    pub const IV: usize = std::mem::offset_of!(ObjT, iv); pub const CLASS: usize = std::mem::offset_of!(ObjT, class);
     pub fn get(&self, n: Id) -> Value { self.iv.borrow().iter().find(|x| x.0 == n).map_or(Nil, |x| x.1.clone()) }
     pub fn set(&self, n: Id, v: Value) { let mut b = self.iv.borrow_mut(); if let Some(x) = b.iter_mut().find(|x| x.0 == n) { x.1 = v; } else { b.push((n, v)); } }
 }
@@ -97,6 +98,7 @@ pub struct ClassT {
     pub iv: RefCell<Vec<(Id, Value)>>, pub cv: RefCell<FxMap<Id, Value>>, pub fields: RefCell<Option<Rc<Vec<Id>>>>, pub kw_init: Cell<bool>,
 }
 impl ClassT {
+    pub const ID: usize = std::mem::offset_of!(ClassT, id);
     pub fn is_a(&self, id: u32) -> bool { self.id == id || self.incs.borrow().iter().any(|i| i.is_a(id)) || self.sup.as_ref().map_or(false, |s| s.is_a(id)) }
     pub fn has_field(&self, n: Id) -> bool { self.fields.borrow().as_ref().map_or(false, |f| f.contains(&n)) || self.sup.as_ref().map_or(false, |s| s.has_field(n)) }
     pub fn struct_fields(&self) -> Option<Rc<Vec<Id>>> { self.fields.borrow().clone().or_else(|| self.sup.as_ref().and_then(|s| s.struct_fields())) }
@@ -129,6 +131,7 @@ impl Env {
 }
 impl Drop for Env { fn drop(&mut self) { if self.len <= ENV_FEW { for i in 0..self.len { unsafe { self.ptr.get().add(i).read() }.discard(); } } } }
 pub struct Frame { pub self_: Value, pub cref: Rc<ClassT>, pub block: Option<Rc<ProcT>>, pub id: u32, pub meth: Option<Rc<Method>>, pub args: Vec<Value>, pub public_def: bool }
+impl Frame { pub const SELF: i32 = std::mem::offset_of!(Frame, self_) as i32; }
 
 pub type Native = Box<dyn Fn(&Interp, &[Value]) -> Res>;
 pub enum PBody { Code(Rc<Code>), Native(Native), Sym(Id) }

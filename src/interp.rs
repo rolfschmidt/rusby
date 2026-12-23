@@ -42,6 +42,7 @@ type F<'a> = &'a Rc<Frame>;
 pub fn one(l: &[Node]) -> bool { l.len() == 1 && !matches!(l[0].k, N::Splat(_) | N::Kwargs(_) | N::DSplat(_)) }
 
 impl Interp {
+    pub const REDEF: usize = std::mem::offset_of!(Interp, redef); pub const VER: usize = std::mem::offset_of!(Interp, ver);
     pub fn new(script: PathBuf) -> Interp {
         let mut core: Vec<Rc<ClassT>> = vec![];
         for (i, (n, s)) in CORE.iter().enumerate() {
@@ -112,7 +113,8 @@ impl Interp {
     #[inline] pub fn attr(&self, v: &Value, c: &Call) -> Option<Value> {
         let Obj(o) = v else { return None }; if !c.simple || !c.args.is_empty() || !matches!(c.blk, BlockArg::None) { return None; }
         if c.site.key.get() != (self.key_of(v), self.ver.get()) { self.find_site(v, c.name, &c.site); }
-        match &*c.site.m.borrow() { Some(m) => if let MBody::Get(s) = &m.body { Some(o.get(*s)) } else { None }, None => if o.class.has_field(c.name) { Some(o.get(c.name)) } else { None } }
+        let s = match &*c.site.m.borrow() { Some(m) => if let MBody::Get(s) = &m.body { *s } else { return None }, None => if o.class.has_field(c.name) { c.name } else { return None } };
+        let l = o.iv.borrow(); let Some(p) = l.iter().position(|x| x.0 == s) else { return Some(Nil) }; c.site.field.set((s.0, p as u32)); Some(l[p].1.clone())
     }
     #[inline]
     pub fn core_only(&self, v: &Value, name: Id, site: &Site) -> bool { if site.key.get() == (self.key_of(v), self.ver.get()) { return site.core.get(); } self.find_site(v, name, site).is_none() }
@@ -131,6 +133,7 @@ impl Interp {
     #[inline(always)] pub fn core_call(&self, r: &Value, name: Id, a: &[Value], b: Option<&Rc<ProcT>>) -> Res { from_raw(self.core_call_raw(r, name, a, b)) }
     #[inline(never)] fn core_call_raw(&self, r: &Value, name: Id, a: &[Value], b: Option<&Rc<ProcT>>) -> Raw { to_raw(self.core_call_body(r, name, a, b)) }
     #[inline(always)] fn core_call_body(&self, r: &Value, name: Id, a: &[Value], b: Option<&Rc<ProcT>>) -> Res {
+        if let (Some(p), true) = (b, a.is_empty()) { if let Some(v) = self.each_fast(r, name, p)? { return Ok(v); } }
         match self.builtin(r, name, a, b)? {
             Some(v) => Ok(v),
             None => {
@@ -173,7 +176,7 @@ impl Interp {
                 if self.depth.get() > 200_000 { return self.err("StandardError", "stack level too deep"); }
                 self.depth.set(self.depth.get() + 1);
                 let p2 = if m.name.0 == s::part2 { Some(self.part2.replace(true)) } else { None };
-                let res = if let Some(f) = c.jit[0].get(self, &c.body, crate::jit::Kind::Method, false) { crate::jit::res(f(self, env, &fr)) } else { self.eval(&c.body, env, &fr) };
+                let res = if let Some(f) = c.jit[0].get(self, &c.body, crate::jit::Kind::Method, false, r) { crate::jit::res(f(self, env, &fr)) } else { self.eval(&c.body, env, &fr) };
                 if let Some(o) = p2 { self.part2.set(o); }
                 self.depth.set(self.depth.get() - 1);
                 let e = match res { Ok(v) => return Ok(v), Err(e) => e };
@@ -301,18 +304,66 @@ impl Interp {
         }
     }
     #[inline(always)] fn block_body<const VOID: bool>(&self, p: &Rc<ProcT>, c: &Rc<Code>, env: Rc<Env>) -> Res {
+        let r = self.block_run::<VOID>(p, c, &env);
+        if Rc::strong_count(&env) == 1 { *p.spare.borrow_mut() = Some(env); }
+        r
+    }
+    #[inline(always)] fn block_run<const VOID: bool>(&self, p: &Rc<ProcT>, c: &Rc<Code>, env: &Rc<Env>) -> Res {
         let fr = p.frame.as_ref().unwrap();
-        let r = loop {
-            let r = if let Some(f) = c.jit[VOID as usize].get(self, &c.body, crate::jit::Kind::Block, VOID) { crate::jit::res(f(self, &env, fr)) } else if VOID { self.exec(&c.body, &env, fr).map(|_| Nil) } else { self.eval(&c.body, &env, fr) };
+        loop {
+            let r = if let Some(f) = c.jit[VOID as usize].get(self, &c.body, crate::jit::Kind::Block, VOID, &fr.self_) { crate::jit::res(f(self, env, fr)) } else if VOID { self.exec(&c.body, env, fr).map(|_| Nil) } else { self.eval(&c.body, env, fr) };
             let Err(e) = r else { break r };
             match *e {
                 Ctrl::Next(v) => break Ok(v), Ctrl::Redo => continue, Ctrl::Return(i, v) if p.lambda && i == p.tag => break Ok(v),
                 Ctrl::Break(0, v) => break if p.lambda { Ok(v) } else { Err(Box::new(Ctrl::Break(p.tag, v))) },
                 x => break Err(Box::new(x)),
             }
+        }
+    }
+    /// One round of an iterator with the variables of the round before.
+    #[inline(always)] fn round<const VOID: bool>(&self, p: &Rc<ProcT>, c: &Rc<Code>, env: &mut Rc<Env>, one: bool, a: Value) -> Res {
+        if Rc::strong_count(env) != 1 { *env = Env::new(c.nslots, p.env.clone()); } else { env.reset_from(one as usize); }
+        if one { env.set(0, a); } else { self.bind(&c.params, env, p.frame.as_ref().unwrap(), &[a], p.lambda, None)?; }
+        self.block_run::<VOID>(p, c, env)
+    }
+    /// The usual iterators over lists, ranges of integers and `times`, without the general way in between.
+    fn each_fast(&self, recv: &Value, n: Id, p: &Rc<ProcT>) -> Res<Option<Value>> {
+        let r = recv;
+        let PBody::Code(c) = &p.body else { return Ok(None) };
+        if !matches!(n.0, s::each | s::map | s::collect | s::select | s::filter | s::reject | s::any_q | s::all_q | s::none_q | s::find | s::detect | s::count | s::sum | s::times | s::each_with_index | s::filter_map | s::find_index) { return Ok(None); }
+        let (from, to) = match r {
+            Arr(_) if n.0 != s::times => (0, i64::MAX), Int(i) if n.0 == s::times => (0, *i),
+            Range(q) if n.0 != s::times => match (&q.0, &q.1) { (Int(a), Int(b)) if a < b => (*a, if q.2 { *b } else { let Some(b) = b.checked_add(1) else { return Ok(None) }; b }), _ => return Ok(None) },
+            _ => return Ok(None),
+        };
+        let one = c.params.plain == Some(1); if n.0 == s::each_with_index && c.params.plain != Some(2) || p.lambda && !one { return Ok(None); }
+        let mut env = p.spare.borrow_mut().take().unwrap_or_else(|| Env::new(c.nslots, p.env.clone()));
+        let mut i = from; let mut out = vec![]; let mut t = if n.0 == s::sum { Int(0) } else { Nil }; let mut hits = 0;
+        let r = loop {
+            if i >= to { break Ok(None); }
+            let x = if let Arr(l) = r { match l.borrow().get(i as usize) { Some(x) => x.clone(), None => break Ok(None) } } else { Int(i) };
+            macro_rules! go { ($e:expr) => { match $e { Ok(v) => v, Err(e) => break Err(e) } } }
+            match n.0 {
+                s::each | s::times => { go!(self.round::<true>(p, c, &mut env, one, x)); }
+                s::each_with_index => {
+                    if Rc::strong_count(&env) != 1 { env = Env::new(c.nslots, p.env.clone()); } else { env.reset_from(2); }
+                    env.set(0, x); env.set(1, Int(i - from)); go!(self.block_run::<true>(p, c, &env));
+                }
+                s::map | s::collect => out.push(go!(self.round::<false>(p, c, &mut env, one, x))),
+                s::filter_map => { let v = go!(self.round::<false>(p, c, &mut env, one, x)); if v.truthy() { out.push(v); } }
+                s::sum => { let v = go!(self.round::<false>(p, c, &mut env, one, x)); t = go!(self.add(&t, &v)); }
+                s::select | s::filter | s::reject | s::find | s::detect => { let k = go!(self.round::<false>(p, c, &mut env, one, x.clone())).truthy(); if matches!(n.0, s::find | s::detect) { if k { break Ok(Some(x)); } } else if k != (n.0 == s::reject) { out.push(x); } }
+                _ => {
+                    let k = go!(self.round::<false>(p, c, &mut env, one, x)).truthy();
+                    match n.0 { s::any_q => if k { break Ok(Some(Bool(true))); }, s::all_q => if !k { break Ok(Some(Bool(false))); }, s::none_q => if k { break Ok(Some(Bool(false))); }, s::find_index => if k { break Ok(Some(Int(i - from))); }, _ => hits += k as i64 }
+                }
+            }
+            i += 1;
         };
         if Rc::strong_count(&env) == 1 { *p.spare.borrow_mut() = Some(env); }
-        r
+        Ok(Some(match r? { Some(v) => v, None => match n.0 {
+            s::each | s::times | s::each_with_index => recv.clone(), s::map | s::collect | s::filter_map | s::select | s::filter | s::reject => Value::arr(out), s::sum => t, s::any_q => Bool(false), s::all_q | s::none_q => Bool(true), s::count => Int(hits), _ => Nil,
+        } }))
     }
 
     // ---- constants
@@ -406,7 +457,8 @@ impl Interp {
         let found = self.find_site(recv, c.name, &c.site);
         if let Some(m) = &found { if let MBody::Code(code) = &m.body { if let (Some(l), false) = (&code.params.slots, code.zsuper) { if l.len() == a.len() {
             let recv = recv.clone(); let new = Self::vars(m, code); for (i, x) in l.iter().zip(a) { new.set(*i as usize, std::mem::replace(x, Nil)); }
-            if code.pure > 0 && c.site.miss.get() < 60 && self.depth.get() < 100_000 {
+            if code.pure > 0 && !code.jit[0].ready() && c.site.miss.get() < 60 && self.depth.get() < 100_000 {
+                if code.jit[0].soon(self) { let nf = self.frame(m, code, &recv, &[], None); code.jit[0].get(self, &code.body, crate::jit::Kind::Method, false, &recv); drop(nf); }
                 let r = if code.pure == 2 { self.check(&code.body, &new, &recv).map(Bool) } else { self.calc(&code.body, &new, &recv).map(Int) };
                 if let Some(v) = r { c.site.miss.set(0); Self::keep(m, new); return Ok(v); } c.site.miss.set(c.site.miss.get() + 1);
             }
@@ -894,7 +946,7 @@ impl Interp {
                 loop {
                     // variables may get their first value in the first round, so try twice
                     if tries > 0 { tries -= 1; if let Some(l) = fast.get_or_init(|| crate::intloop::IntLoop::compile(cond, body, *neg)) { self.mark(n); match self.run_int_loop(l, env)? { Some(true) => return Ok(Nil), Some(false) => {} None => tries = 0 } } else { tries = 0; } }
-                    if !*post { if let Some(f) = jit.get(self, n, crate::jit::Kind::Loop, false) { return crate::jit::res(f(self, env, fr)); } }
+                    if !*post { if let Some(f) = jit.get(self, n, crate::jit::Kind::Loop, false, &fr.self_) { return crate::jit::res(f(self, env, fr)); } }
                     if !first && self.test(cond, env, fr)? == *neg { return Ok(Nil); }
                     first = false;
                     // the rest of a long loop runs as machine code, it starts with the condition

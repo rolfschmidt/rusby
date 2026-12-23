@@ -9,7 +9,8 @@ pub struct Node { pub line: u32, pub k: N }
 #[derive(Default)]
 pub struct Site { pub key: Cell<(u32, u32)>, /// no script method, the core has to do it
     pub core: Cell<bool>, /// how often `Interp::calc` could not help here
-    pub miss: Cell<u8>, pub m: RefCell<Option<Rc<Method>>> }
+    pub miss: Cell<u8>, /// name and position of the attribute that was read here, the name is 0 for none
+    pub field: Cell<(u32, u32)>, pub m: RefCell<Option<Rc<Method>>> }
 
 pub enum BlockArg { None, Code(Rc<Code>), Pass(Box<Node>) }
 

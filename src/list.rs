@@ -6,6 +6,7 @@ use std::ops::{Deref, DerefMut, RangeBounds};
 pub struct List { v: Vec<Value>, head: usize }
 
 impl List {
+    pub const VEC: usize = std::mem::offset_of!(List, v); pub const HEAD: usize = std::mem::offset_of!(List, head);
     /// The plain `Vec`, for everything that is not worth an own method.
     fn vec(&mut self) -> &mut Vec<Value> { if self.head > 0 { self.v.drain(..self.head); self.head = 0; } &mut self.v }
     pub fn shift(&mut self) -> Option<Value> {
