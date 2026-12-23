@@ -74,6 +74,7 @@ impl Interp {
             Ok(match v {
                 Z3(x) if x.kind == Kind::Expr => if sort == a.real && (a.sort)(a.c, x.p) == a.int { (a.to_real)(a.c, x.p) } else { x.p },
                 Int(i) => num(i.to_string(), if sort == a.real { a.real } else { a.int }),
+                Big(b) => num(b.text(10), if sort == a.real { a.real } else { a.int }),
                 Float(f) if f.is_finite() => num(format!("{f}"), a.real),
                 Bool(true) => (a.tru)(a.c), Bool(false) => (a.fals)(a.c),
                 x => return self.err("TypeError", format!("{} cannot be used in a Z3 expression", self.inspect(x)?)),
@@ -137,7 +138,7 @@ impl Interp {
         if x.kind == Kind::Expr {
             return Ok(Some(match n.0 {
                 s::op_neg => self.z3_ok(a, wrap(Kind::Expr, unsafe { (a.neg)(a.c, x.p) }))?, s::op_inv => self.z3_ok(a, wrap(Kind::Expr, unsafe { (a.not)(a.c, x.p) }))?,
-                s::to_i => { let t = self.z3_str(x)?; match t.parse() { Ok(i) => Int(i), Err(_) => match t.split_once('/').and_then(|(p, q)| Some(p.parse::<i64>().ok()?.div_euclid(q.parse().ok()?))) { Some(i) => Int(i), None => return self.err("RangeError", format!("cannot convert {t} to a 64 bit integer")) } } }
+                s::to_i => { let t = self.z3_str(x)?; match crate::bigint::BigInt::parse(&t, 10) { Some(b) => b.value(), None => match t.split_once('/').and_then(|(p, q)| Some(p.parse::<i64>().ok()?.div_euclid(q.parse().ok()?))) { Some(i) => Int(i), None => return self.err("RangeError", format!("cannot convert {t} to a 64 bit integer")) } } }
                 s::to_f => { let t = self.z3_str(x)?; let f = match t.split_once('/') { Some((p, q)) => p.parse::<f64>().ok().zip(q.parse::<f64>().ok()).map(|(p, q)| p / q), None => t.parse().ok() }; match f { Some(f) => Float(f), None => return self.err("RangeError", format!("cannot convert {t} to a number")) } }
                 _ if args.len() == 1 && !n.str().starts_with(|c: char| c.is_alphabetic()) && n.0 != s::op_eqq && n.0 != s::op_cmp && n.0 != s::op_match => self.z3_op(n, r, &args[0])?,
                 _ => return Ok(None),

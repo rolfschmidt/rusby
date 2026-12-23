@@ -1,0 +1,48 @@
+# Integers beyond 64 bits. Runs unchanged in Ruby, the output has to be identical.
+RUBY_ENGINE_OK = !defined?(RUBY_VERSION)
+max = 9223372036854775807
+puts max + 1, -max - 2, max * max, (max + 1).class, max + 1 - 1, 2**64, 2**200, (-3)**99, 10**30 / 7, -(10**30) / 7, 10**30 % 97, -(10**30) % 97, 10**30 % -97
+puts 18446744073709551616, -170141183460469231731687303715884105728, 0xffffffffffffffffffff, '123456789012345678901234567890x'.to_i, 'ffffffffffffffffffff'.to_i(16), 'a -99999999999999999999 b'.ints.inspect
+puts 2**64 == 2.0**64, 2**64 > max, 5 < 2**70, 2**64 <=> 2**65, (2**70).to_f, 2**70 + 0.5, (2**70).fdiv(2**69), 1e25.to_i, (2**80).to_s(16), (2**64).hash == (2**64).hash
+puts [2**70, 3, 2**65].sort.inspect, [2**70, 3].max, { 2**70 => 'x' }[2**70], [2**70, 2**70].uniq.size, [10**12, 10**12].mul, [max, max].sum, (1..25).inject(:*), (1..max).sum
+puts (2**100).gcd(6**50), (10**15).lcm(10**15 + 1), 3.pow(10**20, 1_000_007), 7.pow(300, 10**25), Integer.sqrt(10**40), (2**70).even?, (2**70 + 1).odd?, (2**70).digits.first(3).inspect, (2**100).bit_length, -(2**70), (-(2**70)).abs
+puts (2**70) & (2**70 - 1), (2**70) | 1, (2**70) ^ (2**69), -(2**70) & 0xffff_ffff_ffff_ffff_ffff, -5 & 2**70, 1 << 80, (1 << 80) >> 75, -(1 << 80) >> 79, -(2**70 + 1) >> 3, ~(2**70)
+puts "#{2**70}", format('%d %x %.1f', 2**70, 2**70, 2**70), (2**70).inspect, 5 / 2**70, 5 % 2**70, -5 / 2**70, -5 % 2**70, (2**70).divmod(12345).inspect, 1 / (2 ** (2**40)), 12345678901234567890 - 12345678901234567889
+begin
+  2**70 / 0
+rescue ZeroDivisionError => e
+  puts e.message
+end
+
+def grow
+  n = 1
+  i = 0
+  while i < 100
+    n = n * 3 + i
+    i += 1
+  end
+  [n, i]
+end
+puts grow.inspect
+
+seed = 42
+rand_big = lambda do |words|
+  value = 0
+  words.times { seed = (seed * 6364136223846793005 + 1442695040888963407) % 2**64; value = value * 2**64 + [seed, seed, 0, 2**64 - 1, seed >> 40][seed % 5] }
+  seed.even? ? value : -value
+end
+sum = 0
+400.times do |i|
+  a = rand_big.call(1 + i % 5)
+  b = rand_big.call(1 + i % 3)
+  b = 1 if b == 0
+  q, r = a.divmod(b)
+  raise "divmod #{a} #{b}" if q * b + r != a || r.abs >= b.abs || (r != 0 && (r < 0) != (b < 0))
+  raise "text #{a}" if a.to_s.to_i != a || a.to_s(36).to_i(36) != a
+  raise "sub #{a} #{b}" if a - b + b != a || (a <=> b) != ((a - b) <=> 0)
+  # checked by calculation, Ruby 3.3 returns wrong roots for some of these numbers
+  root = Integer.sqrt(a.abs)
+  raise "sqrt #{a}" if RUBY_ENGINE_OK && (root * root > a.abs || (root + 1)**2 <= a.abs)
+  sum = (sum * 31 + (q ^ r) + (a & b) + (a | b) + (a >> i % 90) + a.gcd(b) + a.to_f.to_i) % (10**60 + 7)
+end
+puts sum

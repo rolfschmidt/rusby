@@ -65,6 +65,8 @@ pub enum Value {
     Nil, Bool(bool), Int(i64), Float(f64), Sym(Id), Str(Rc<StrT>), Arr(Rc<RefCell<Vec<Value>>>), Hash(Rc<HashObj>), Set(Rc<HashObj>),
     Vec2(Rc<Vec2T>), Range(Rc<(Value, Value, bool)>), Proc(Rc<ProcT>), Regex(Rc<RegexT>), Obj(Rc<ObjT>), Class(Rc<ClassT>), Heap(Rc<HeapObj>),
     Enum(Rc<(Value, Id, Vec<Value>)>), Match(Rc<MatchObj>), Z3(Rc<crate::z3::Z3T>),
+    /// Integer beyond 64 bits. Smaller ones are always `Int`.
+    Big(Rc<crate::bigint::BigInt>),
 }
 use Value::*;
 
@@ -179,7 +181,7 @@ impl HashObj {
 
 impl Value {
     #[inline(never)] fn share(&self) -> Value {
-        match self { Str(x) => Str(x.clone()), Arr(x) => Arr(x.clone()), Hash(x) => Hash(x.clone()), Set(x) => Set(x.clone()), Vec2(x) => Vec2(x.clone()), Range(x) => Range(x.clone()), Proc(x) => Proc(x.clone()), Regex(x) => Regex(x.clone()), Obj(x) => Obj(x.clone()), Class(x) => Class(x.clone()), Heap(x) => Heap(x.clone()), Enum(x) => Enum(x.clone()), Match(x) => Match(x.clone()), Z3(x) => Z3(x.clone()), _ => Nil }
+        match self { Str(x) => Str(x.clone()), Arr(x) => Arr(x.clone()), Hash(x) => Hash(x.clone()), Set(x) => Set(x.clone()), Vec2(x) => Vec2(x.clone()), Range(x) => Range(x.clone()), Proc(x) => Proc(x.clone()), Regex(x) => Regex(x.clone()), Obj(x) => Obj(x.clone()), Class(x) => Class(x.clone()), Heap(x) => Heap(x.clone()), Enum(x) => Enum(x.clone()), Match(x) => Match(x.clone()), Z3(x) => Z3(x.clone()), Big(x) => Big(x.clone()), _ => Nil }
     }
     pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().clone() } else { String::new() } }
     #[inline(always)] pub fn plain(&self) -> bool { matches!(self, Nil | Int(_) | Bool(_) | Float(_) | Sym(_)) }
@@ -211,7 +213,7 @@ impl PartialEq for Value {
             (Range(a), Range(b)) => a.0 == b.0 && a.1 == b.1 && a.2 == b.2,
             (Proc(a), Proc(b)) => Rc::ptr_eq(a, b), (Regex(a), Regex(b)) => a.src == b.src && a.flags == b.flags,
             (Obj(a), Obj(b)) => Rc::ptr_eq(a, b) || a.class.id == b.class.id && a.class.struct_fields().map_or(false, |f| f.iter().all(|f| a.get(*f) == b.get(*f))),
-            (Class(a), Class(b)) => a.id == b.id, (Heap(a), Heap(b)) => Rc::ptr_eq(a, b), (Z3(a), Z3(b)) => Rc::ptr_eq(a, b),
+            (Class(a), Class(b)) => a.id == b.id, (Heap(a), Heap(b)) => Rc::ptr_eq(a, b), (Z3(a), Z3(b)) => Rc::ptr_eq(a, b), (Big(a), Big(b)) => a == b, (Big(a), Float(b)) | (Float(b), Big(a)) => a.f() == *b,
             _ => false,
         }
     }
@@ -229,7 +231,7 @@ impl Hash for Value {
             Range(r) => { r.0.hash(h); r.1.hash(h) }
             Obj(o) => if let Some(f) = o.class.struct_fields() { for f in f { o.get(f).hash(h) } } else { h.write_usize(Rc::as_ptr(o) as usize) },
             Class(c) => h.write_u64(c.id as u64), Proc(p) => h.write_usize(Rc::as_ptr(p) as usize), Heap(p) => h.write_usize(Rc::as_ptr(p) as usize),
-            Regex(r) => h.write(r.src.as_bytes()), Enum(e) => h.write_usize(Rc::as_ptr(e) as usize), Match(e) => h.write_usize(Rc::as_ptr(e) as usize), Z3(e) => h.write_usize(Rc::as_ptr(e) as usize),
+            Regex(r) => h.write(r.src.as_bytes()), Enum(e) => h.write_usize(Rc::as_ptr(e) as usize), Match(e) => h.write_usize(Rc::as_ptr(e) as usize), Z3(e) => h.write_usize(Rc::as_ptr(e) as usize), Big(b) => b.hash(h),
         }
     }
 }

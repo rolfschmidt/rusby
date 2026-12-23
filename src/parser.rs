@@ -308,7 +308,7 @@ impl Parser {
         let t = &self.toks[self.p];
         if !t.sp { return false; }
         match &t.t {
-            T::Int(_) | T::Float(_) | T::Str(_) | T::XSym(_) | T::DSym(_) | T::Regex(..) | T::Words(..) | T::Ident(_) | T::Const(_) | T::IVar(_) | T::CVar(_) | T::GVar(_) | T::Nth(_) | T::Label(_) => true,
+            T::Int(_) | T::Big(_) | T::Float(_) | T::Str(_) | T::XSym(_) | T::DSym(_) | T::Regex(..) | T::Words(..) | T::Ident(_) | T::Const(_) | T::IVar(_) | T::CVar(_) | T::GVar(_) | T::Nth(_) | T::Label(_) => true,
             T::Kw(k) => matches!(*k, "nil" | "true" | "false" | "self" | "not" | "defined?" | "case" | "super" | "yield") || (!has_recv && matches!(*k, "begin" | "def")),
             T::Op(o) => match *o { "->" | "!" | "~" => true, "[" => true, "(" => true, "-" | "*" | "&" | "**" | "::" => !t.sp_after, _ => false },
             _ => false,
@@ -494,6 +494,7 @@ impl Parser {
         match self.adv() {
             T::Int(i) => mk(N::Lit(Value::Int(i))),
             T::Float(f) => mk(N::Lit(Value::Float(f))),
+            T::Big(b) => mk(N::Lit(crate::bigint::BigInt::parse(&b, 10).map_or(Value::Nil, |b| b.value()))),
             T::Str(ps) => {
                 let mut v = self.dstr(ps)?;
                 while let T::Str(ps) = self.t().clone() { self.adv(); v.extend(self.dstr(ps)?); }

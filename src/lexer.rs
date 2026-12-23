@@ -5,7 +5,7 @@ pub enum Part { S(String), Code(Vec<Tok>) }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum T {
-    Int(i64), Float(f64), Str(Vec<Part>), XSym(String), DSym(Vec<Part>), Regex(Vec<Part>, String),
+    Int(i64), Big(String), Float(f64), Str(Vec<Part>), XSym(String), DSym(Vec<Part>), Regex(Vec<Part>, String),
     Words(Vec<String>, bool), Ident(String), Const(String), IVar(String), CVar(String), GVar(String),
     Nth(usize), Label(String), Kw(&'static str), Op(&'static str), NL, Eof,
 }
@@ -204,7 +204,7 @@ impl Lexer {
         if radix != 10 {
             self.p += 2;
             while self.at(0).is_digit(radix) || self.at(0) == '_' { if self.at(0) != '_' { s.push(self.at(0)); } self.p += 1; }
-            return i64::from_str_radix(&s, radix).map(T::Int).or_else(|_| self.err("number too large"));
+            return Ok(match i64::from_str_radix(&s, radix) { Ok(i) => T::Int(i), Err(_) => T::Big(crate::bigint::BigInt::parse(&s, radix).map_or(s, |b| b.text(10))) });
         }
         let mut fl = false;
         loop {
@@ -216,7 +216,7 @@ impl Lexer {
             else { break; }
         }
         if fl { Ok(T::Float(s.parse().unwrap())) }
-        else { s.parse().map(T::Int).or_else(|_| self.err("number larger than 64 bit")) }
+        else { Ok(match s.parse() { Ok(i) => T::Int(i), Err(_) => T::Big(s) }) }
     }
     fn heredoc(&mut self) -> R<T> {
         self.p += 2;

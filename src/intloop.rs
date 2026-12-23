@@ -94,34 +94,35 @@ impl Compiler {
 fn cmp(op: Op, x: i64, y: i64) -> bool { match op { Op::Lt => x < y, Op::Gt => x > y, Op::Le => x <= y, Op::Ge => x >= y, Op::Eq => x == y, _ => x != y } }
 
 impl Interp {
-    /// Returns false if a variable is no integer yet, nothing has happened then.
-    pub fn run_int_loop(&self, l: &IntLoop, env: &Rc<Env>) -> Res<bool> {
+    /// Returns false if a variable is no integer yet, and None if a number gets too big for 64 bits. Nothing has changed
+    /// in both cases, so the interpreter can run the loop from the start.
+    pub fn run_int_loop(&self, l: &IntLoop, env: &Rc<Env>) -> Res<Option<bool>> {
         let find = |d: u16| { let mut e = env; for _ in 0..d { e = e.parent.as_ref().unwrap(); } e };
         let mut r = vec![0i64; l.regs.max(TEMPS as usize)];
-        for (n, (d, i)) in l.vars.iter().enumerate() { match find(*d).peek(*i as usize) { Some(Int(x)) => r[n] = *x, _ => return Ok(false) } }
+        for (n, (d, i)) in l.vars.iter().enumerate() { match find(*d).peek(*i as usize) { Some(Int(x)) => r[n] = *x, _ => return Ok(Some(false)) } }
         let mut p = 0usize;
-        let fail = loop {
+        let zero = loop {
             match &l.code[p] {
                 I::Bin(op, o, a, b) => {
                     let (x, y) = (r[*a as usize], r[*b as usize]);
                     let v = match op {
                         Op::Add => x.checked_add(y), Op::Sub => x.checked_sub(y), Op::Mul => x.checked_mul(y),
-                        _ if y == 0 => break Some(("ZeroDivisionError", "divided by 0")),
+                        _ if y == 0 => break true,
                         Op::Div => x.checked_div(y).map(|q| if x % y != 0 && ((x < 0) != (y < 0)) { q - 1 } else { q }),
                         _ => x.checked_rem(y).map(|m| if m != 0 && ((m < 0) != (y < 0)) { m + y } else { m }),
                     };
-                    match v { Some(v) => r[*o as usize] = v, None => break Some(("RangeError", "integer overflow, only 64 bit are supported")) }
+                    match v { Some(v) => r[*o as usize] = v, None => return Ok(None) }
                 }
                 I::If(op, a, b, t) => if cmp(*op, r[*a as usize], r[*b as usize]) { p = *t as usize; continue; },
                 I::Unless(op, a, b, t) => if !cmp(*op, r[*a as usize], r[*b as usize]) { p = *t as usize; continue; },
                 I::Const(o, v) => r[*o as usize] = *v,
                 I::Mov(o, a) => r[*o as usize] = r[*a as usize],
                 I::Jump(t) => { p = *t as usize; continue; }
-                I::End => break None,
+                I::End => break false,
             }
             p += 1;
         };
         for (n, (d, i)) in l.vars.iter().enumerate() { find(*d).set(*i as usize, Int(r[n])); }
-        match fail { Some((c, m)) => self.err(c, m), None => Ok(true) }
+        if zero { self.err("ZeroDivisionError", "divided by 0") } else { Ok(Some(true)) }
     }
 }

@@ -108,7 +108,7 @@ first, *rest = list
 @rooms ||= {}                      # assign once, then remember
 ```
 
-Integers have 64 bits. An overflow is an error, never a wrong result.
+Integers grow as needed, like in Ruby. Only vector components are limited to 64 bits, an overflow there is an error.
 
 ### Conditions and loops
 
@@ -276,8 +276,8 @@ Also available: `Z3.Real`, `Z3.Bool`, `Z3.Or`, `Z3.And`, `Z3.Not`, `minimize` an
 
 ## Not supported yet
 
-- Integers beyond 64 bits
 - Subclasses of `String`, `Array`, `Hash` and `Set`
+- `BigDecimal` and `Rational`
 - Gems
 
 ## Development

@@ -69,7 +69,7 @@ impl Interp {
 
     // ---- classes and methods
     pub fn class_of(&self, v: &Value) -> &Rc<ClassT> {
-        let i = match v { Nil => k::NIL, Bool(true) => k::TRUE, Bool(false) => k::FALSE, Int(_) => k::INT, Float(_) => k::FLOAT, Sym(_) => k::SYM, Str(_) => k::STR, Arr(_) => k::ARR, Hash(h) => if h.grid { k::MAP } else { k::HASH }, Set(_) => k::SET, Vec2(_) => k::VEC,
+        let i = match v { Nil => k::NIL, Bool(true) => k::TRUE, Bool(false) => k::FALSE, Int(_) | Big(_) => k::INT, Float(_) => k::FLOAT, Sym(_) => k::SYM, Str(_) => k::STR, Arr(_) => k::ARR, Hash(h) => if h.grid { k::MAP } else { k::HASH }, Set(_) => k::SET, Vec2(_) => k::VEC,
             Range(_) => k::RANGE, Proc(_) => k::PROC, Regex(_) => k::REGEX, Obj(o) => { let p: *const Rc<ClassT> = &o.class; return unsafe { &*p }; } Class(_) => k::CLASS, Heap(_) => k::HEAP, Enum(_) => k::ENUM, Match(_) => k::MATCH, Z3(_) => CORE.len() - 1 };
         &self.core[i]
     }
@@ -311,7 +311,7 @@ impl Interp {
         if !self.redef.get() {
             if let (Vec2(a), Vec2(b)) = (&l, &r) {
                 if let (Num::I(ax), Num::I(ay), Num::I(bx), Num::I(by)) = (a.x.get(), a.y.get(), b.x.get(), b.y.get()) {
-                    match op { Op::Add => return Ok(Value::vi(ax + bx, ay + by)), Op::Sub => return Ok(Value::vi(ax - bx, ay - by)), Op::Eq => return Ok(Bool(ax == bx && ay == by)), Op::Ne => return Ok(Bool(ax != bx || ay != by)), _ => {} }
+                    match op { Op::Add => if let (Some(x), Some(y)) = (ax.checked_add(bx), ay.checked_add(by)) { return Ok(Value::vi(x, y)); }, Op::Sub => if let (Some(x), Some(y)) = (ax.checked_sub(bx), ay.checked_sub(by)) { return Ok(Value::vi(x, y)); }, Op::Eq => return Ok(Bool(ax == bx && ay == by)), Op::Ne => return Ok(Bool(ax != bx || ay != by)), _ => {} }
                 }
             }
         }
@@ -572,7 +572,7 @@ impl Interp {
                 let mut tries = if first || self.redef.get() { 0 } else { 2 };
                 loop {
                     // variables may get their first value in the first round, so try twice
-                    if tries > 0 { tries -= 1; if let Some(l) = fast.get_or_init(|| crate::intloop::IntLoop::compile(cond, body, *neg)) { self.mark(n); if self.run_int_loop(l, env)? { return Ok(Nil); } } else { tries = 0; } }
+                    if tries > 0 { tries -= 1; if let Some(l) = fast.get_or_init(|| crate::intloop::IntLoop::compile(cond, body, *neg)) { self.mark(n); match self.run_int_loop(l, env)? { Some(true) => return Ok(Nil), Some(false) => {} None => tries = 0 } } else { tries = 0; } }
                     if !first && self.test(cond, env, fr)? == *neg { return Ok(Nil); }
                     first = false;
                     match self.exec(body, env, fr) { Ok(_) | Err(Ctrl::LoopNext) => {} Err(Ctrl::LoopBreak(v)) => return Ok(v), Err(e) => return Err(e) }
