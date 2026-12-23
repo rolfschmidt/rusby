@@ -745,7 +745,16 @@ impl Interp {
             ("Math", s::sqrt) => { if f(0)? < 0.0 { return self.err("ArgumentError", "Numerical argument is out of domain - \"sqrt\""); } Float(f(0)?.sqrt()) } ("Integer", s::sqrt) => { let x = self.int(a.get(0))?; let mut y = (x as f64).sqrt() as i64; while y * y > x { y -= 1; } while (y + 1) * (y + 1) <= x { y += 1; } Int(y) }
             ("Math", s::log2) => Float(f(0)?.log2()), ("Math", s::log10) => Float(f(0)?.log10()), ("Math", s::log) => Float(if a.len() > 1 { f(0)?.log(f(1)?) } else { f(0)?.ln() }), ("Math", s::sin) => Float(f(0)?.sin()), ("Math", s::cos) => Float(f(0)?.cos()), ("Math", s::tan) => Float(f(0)?.tan()), ("Math", s::atan2) => Float(f(0)?.atan2(f(1)?)), ("Math", s::atan) => Float(f(0)?.atan()), ("Math", s::hypot) => Float(f(0)?.hypot(f(1)?)), ("Math", s::exp) => Float(f(0)?.exp()), ("Math", s::cbrt) => Float(f(0)?.cbrt()),
             ("Z3", _) => return self.z3_module(n, a),
-            ("Parallel", s::map | s::each | s::flat_map) => self.send(&a[0], n, &[], b)?, ("Marshal", s::load | s::dump) => if n.0 == s::load { self.deep_dup(&a[0]) } else { a[0].clone() },
+            ("Parallel", s::map | s::each | s::flat_map) => {
+                let (p, o) = self.opts(a); let b = self.need(b)?;
+                let mname = n;
+                let opt = |k: u32| -> Res<Option<usize>> { match o.as_ref().and_then(|h| h.m.borrow().get(&Sym(Sym2(k))).cloned()) { Some(v) => Ok(Some(self.int(Some(&v))?.max(0) as usize)), None => Ok(None) } };
+                // threads share their variables, so `in_threads` runs one after the other
+                let n = if opt(s::in_threads)?.is_some() { 1 } else { opt(s::in_processes)?.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())) };
+                let Some(l) = p.get(0) else { return self.err("ArgumentError", "wrong number of arguments") };
+                let r = self.parallel_map(self.to_vec(l)?, n, b)?;
+                match mname.0 { s::each => l.clone(), s::flat_map => { let v = Value::arr(r); self.send(&v, Sym2(s::flatten), &[Int(1)], None)? } _ => Value::arr(r) }
+            } ("Marshal", s::load | s::dump) => if n.0 == s::load { self.deep_dup(&a[0]) } else { a[0].clone() },
             ("File", s::read) => { let p = self.strg(a.get(0))?; match std::fs::read_to_string(&p) { Ok(t) => Value::string(t), Err(e) => return self.err("StandardError", format!("{p}: {e}")) } } ("File", s::exist_q) => Bool(std::path::Path::new(&self.strg(a.get(0))?).exists()), ("File", s::write) => { let p = self.strg(a.get(0))?; if let Err(e) = std::fs::write(&p, self.strg(a.get(1))?) { return self.err("StandardError", format!("{p}: {e}")); } Nil } ("File", s::readlines) => { let p = self.strg(a.get(0))?; match std::fs::read_to_string(&p) { Ok(t) => Value::arr(t.lines().map(Value::str).collect()), Err(e) => return self.err("StandardError", format!("{p}: {e}")) } }
             ("Time", s::now) | ("Process", s::clock_gettime) => Float(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()), ("MD5", s::hexdigest) => Value::string(md5(self.strg(a.get(0))?.as_bytes())), ("ENV", s::op_idx) => std::env::var(self.strg(a.get(0))?).map_or(Nil, Value::string),
             _ => return Ok(None),

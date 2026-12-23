@@ -252,6 +252,7 @@ steps, path = map.shortest_path(start, stop, skip_on: skip_on)
 | `list.mul`, `list.ints`, `list.tally` | Product, numbers, counts |
 | `Heap.new { \|a, b\| a[0] < b[0] }` | Priority queue with `<<` and `pop` |
 | `cache(a, b) { ... }` | Remembers the result for these arguments |
+| `Parallel.map(list) { ... }` | Runs the block on all cores, `in_processes: 4` limits it |
 | `Graph.new(edges)` | `all_distances`, `shortest_path`, `count_paths`, `minimum_cut` |
 | `[1..3, 2..5].add_ranges(8..9)` | Also `sub_ranges` and `intersect_ranges` |
 
@@ -273,7 +274,6 @@ Also available: `Z3.Real`, `Z3.Bool`, `Z3.Or`, `Z3.And`, `Z3.Not`, `minimize` an
 
 - Integers beyond 64 bits
 - Subclasses of `String`, `Array`, `Hash` and `Set`
-- `Parallel` works, but runs one item after the other
 - Gems
 
 ## Development

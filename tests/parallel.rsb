@@ -1,0 +1,67 @@
+Point = Struct.new(:x, :cost)
+
+class ParallelTest
+  def self.slow(n)
+    sum = 0
+    (1..n).each { |i| sum += i % 7 }
+    sum
+  end
+
+  def self.order
+    Parallel.map((1..200).to_a) { |n| n * n } == (1..200).map { |n| n * n }
+  end
+
+  def self.values
+    list = [nil, true, 1.5, :sym, 'täxt', [1, [2]], { 'a' => { b: 1 } }, Set[1, 2], Vector.new(3, 4), (1...4), Point.new(1, 2), String, Hash.new(7)]
+    Parallel.map(list) { |value| value } == list
+  end
+
+  def self.default_value
+    Parallel.map([1, 2]) { Hash.new(7) }[0][:missing]
+  end
+
+  def self.map_type
+    Parallel.map([1, 2]) { "#.\n.#".to_map }[1].maxx
+  end
+
+  def self.error
+    Parallel.map([1, 2, 3]) { |n| n == 2 ? raise(ArgumentError, 'bad') : n }
+  rescue ArgumentError => e
+    e.message
+  end
+
+  def self.not_returnable
+    Parallel.map([1, 2]) { -> { 1 } }
+  rescue TypeError
+    'error'
+  end
+
+  def self.nested
+    Parallel.map([1, 2, 3], in_processes: 2) { |a| Parallel.map([1, 2]) { |b| a * b }.sum }
+  end
+
+  def self.threads_share
+    count = 0
+    Parallel.map([1, 2, 3], in_threads: 2) { count += 1 }
+    count
+  end
+
+  def self.big
+    Parallel.map([1, 2, 3, 4]) { |n| 'x' * 300_000 + n.to_s }.map(&:size)
+  end
+
+  def self.others
+    [Parallel.each([1, 2]) { 5 }, Parallel.flat_map([1, 2]) { |n| [n, n] }, Parallel.map([]) { 1 }]
+  end
+end
+
+test ParallelTest.order == true
+test ParallelTest.values == true
+test ParallelTest.default_value == 7
+test ParallelTest.map_type == 1
+test ParallelTest.error == 'bad'
+test ParallelTest.not_returnable == 'error'
+test ParallelTest.nested == [3, 6, 9]
+test ParallelTest.threads_share == 3
+test ParallelTest.big == [300_001, 300_001, 300_001, 300_001]
+test ParallelTest.others == [[1, 2], [1, 1, 2, 2], []]
