@@ -64,9 +64,9 @@ impl Clone for Value {
 }
 /// The kind takes 8 bytes, so a value is always copied as whole words. With a smaller one the processor has to wait at every
 /// copy, because the pieces that were written and the pieces that are read do not match.
-#[repr(u64)]
+#[repr(u64)] #[derive(Default)]
 pub enum Value {
-    Nil, Bool(bool), Int(i64), Float(f64), Sym(Id), Str(Rc<StrT>), Arr(Rc<RefCell<crate::list::List>>), Hash(Rc<HashObj>), Set(Rc<HashObj>),
+    #[default] Nil, Bool(bool), Int(i64), Float(f64), Sym(Id), Str(Rc<StrT>), Arr(Rc<RefCell<crate::list::List>>), Hash(Rc<HashObj>), Set(Rc<HashObj>),
     Vec2(Rc<Vec2T>), Range(Rc<(Value, Value, bool)>), Proc(Rc<ProcT>), Regex(Rc<RegexT>), Obj(Rc<ObjT>), Class(Rc<ClassT>), Heap(Rc<HeapObj>),
     Enum(Rc<EnumT>), Match(Rc<MatchObj>), Z3(Rc<crate::z3::Z3T>),
     /// Integer beyond 64 bits. Smaller ones are always `Int`.
@@ -90,7 +90,8 @@ impl ObjT {
 
 pub enum MBody { Code(Rc<Code>), Get(Id), Set(Id), Core(Id), Proc(Rc<ProcT>) }
 pub struct Method { pub name: Id, pub body: MBody, pub owner: u32, pub cref: Rc<ClassT>, pub frame: RefCell<Option<Rc<Frame>>>, /// variables of finished calls, for the next ones
-    pub env: RefCell<Vec<Rc<Env>>> }
+    pub env: RefCell<Vec<Rc<Env>>>, /// some receiver, for the places of its attributes
+    pub seen: RefCell<Value> }
 
 pub struct ClassT {
     pub id: u32, pub name: Id, pub sup: Option<Rc<ClassT>>, pub module: bool, pub outer: Option<Rc<ClassT>>,
@@ -102,6 +103,7 @@ impl ClassT {
     pub const ID: usize = std::mem::offset_of!(ClassT, id);
     pub fn is_a(&self, id: u32) -> bool { self.id == id || self.incs.borrow().iter().any(|i| i.is_a(id)) || self.sup.as_ref().map_or(false, |s| s.is_a(id)) }
     pub fn has_field(&self, n: Id) -> bool { self.fields.borrow().as_ref().map_or(false, |f| f.contains(&n)) || self.sup.as_ref().map_or(false, |s| s.has_field(n)) }
+    pub fn is_struct(&self) -> bool { self.fields.borrow().is_some() || self.sup.as_ref().map_or(false, |s| s.is_struct()) }
     pub fn struct_fields(&self) -> Option<Rc<Vec<Id>>> { self.fields.borrow().clone().or_else(|| self.sup.as_ref().and_then(|s| s.struct_fields())) }
 }
 
@@ -177,7 +179,8 @@ impl OMap {
 /// holds hash and position, so copying a map never calculates a hash again.
 #[derive(Default)]
 pub struct Table { pub e: Vec<Option<(Value, Value)>>, tab: Vec<(u32, u32)>, live: usize, head: usize, /// entry and place in `tab` of the last hit, a script often asks for the same key again
-    last: Cell<(u32, u32)>, /// used instead of `tab` if all keys are vectors close to each other
+    last: Cell<(u32, u32)>, /// the last search ended at the entry after the one before, so the next one probably does too
+    next: Cell<bool>, /// used instead of `tab` if all keys are vectors close to each other
     area: Option<Box<Area>> }
 /// Position + 1 in `Table::e` for every point of a rectangle, 0 for none.
 #[derive(Clone)]
@@ -208,14 +211,23 @@ impl Table {
         loop {
             let (th, ti) = self.tab[p];
             if ti == 0 { return None; }
-            if th == h { let i = ti as usize - 1; if let Some(x) = &self.e[i] { if same_key(&x.0, k) { self.last.set((i as u32, p as u32)); return Some((i, p)); } } }
+            if th == h { let i = ti as usize - 1; if let Some(x) = &self.e[i] { if same_key(&x.0, k) { self.next.set(i as u32 == self.last.get().0.wrapping_add(1)); self.last.set((i as u32, p as u32)); return Some((i, p)); } } }
             p = (p + 1) & m;
         }
     }
-    #[inline] pub fn get(&self, k: &Value) -> Option<&Value> { self.find(k).map(|(i, _)| &self.e[i].as_ref().unwrap().1) }
-    pub fn has(&self, k: &Value) -> bool { self.find(k).is_some() }
+    /// Position in `e`. Scripts often walk through a table in the order in which it was filled, then the entry after the last
+    /// one is the right one and neither the hash nor the table is needed.
+    #[inline] fn entry(&self, k: &Value) -> Option<usize> {
+        if self.next.get() && !self.tab.is_empty() {
+            let i = self.last.get().0 as usize; let hit = |i: usize| matches!(self.e.get(i), Some(Some(x)) if same_key(&x.0, k));
+            if hit(i) { return Some(i); } if hit(i + 1) { self.last.set((i as u32 + 1, u32::MAX)); return Some(i + 1); }
+        }
+        self.find(k).map(|x| x.0)
+    }
+    #[inline] pub fn get(&self, k: &Value) -> Option<&Value> { self.entry(k).map(|i| &self.e[i].as_ref().unwrap().1) }
+    pub fn has(&self, k: &Value) -> bool { self.entry(k).is_some() }
     pub fn insert(&mut self, k: Value, v: Value) -> bool {
-        if let Some((i, _)) = self.find(&k) { self.e[i].as_mut().unwrap().1 = v; return false; }
+        if let Some(i) = self.entry(&k) { self.e[i].as_mut().unwrap().1 = v; return false; }
         if self.e.len() > 64 && self.e.len() > self.live * 2 { self.compact(); }
         let k = own_key(k);
         if let Some(a) = &mut self.area {
@@ -263,8 +275,8 @@ impl Table {
     /// Copy with other values. Hashes and positions stay valid, because the keys stay equal.
     pub fn copy_with(&self, mut f: impl FnMut(&Value, &Value) -> (Value, Value)) -> OMap {
         let e: Vec<_> = self.e.iter().flatten().map(|(k, v)| Some(f(k, v))).collect();
-        if self.live == self.e.len() { return Table { e, tab: self.tab.clone(), live: self.live, head: 0, last: Default::default(), area: self.area.clone() }.into(); }
-        let mut m = Table { live: e.len(), e, tab: vec![], head: 0, last: Default::default(), area: None }; if m.e.len() > FEW { m.index(); } m.into()
+        if self.live == self.e.len() { return Table { e, tab: self.tab.clone(), live: self.live, head: 0, last: Default::default(), next: Default::default(), area: self.area.clone() }.into(); }
+        let mut m = Table { live: e.len(), e, tab: vec![], head: 0, last: Default::default(), next: Default::default(), area: None }; if m.e.len() > FEW { m.index(); } m.into()
     }
     fn compact(&mut self) { self.e.retain(|x| x.is_some()); self.head = 0; self.tab.clear(); self.area = None; if self.e.len() > FEW { self.index(); } }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &(Value, Value)> { self.e.iter().flatten() }
@@ -275,8 +287,8 @@ impl Table {
 }
 impl Clone for Table {
     fn clone(&self) -> Self {
-        if self.live == self.e.len() { return Table { e: self.e.clone(), tab: self.tab.clone(), live: self.live, head: 0, last: Default::default(), area: self.area.clone() }; }
-        let mut m = Table { e: self.e.iter().filter(|x| x.is_some()).cloned().collect(), tab: vec![], live: self.live, head: 0, last: Default::default(), area: None };
+        if self.live == self.e.len() { return Table { e: self.e.clone(), tab: self.tab.clone(), live: self.live, head: 0, last: Default::default(), next: Default::default(), area: self.area.clone() }; }
+        let mut m = Table { e: self.e.iter().filter(|x| x.is_some()).cloned().collect(), tab: vec![], live: self.live, head: 0, last: Default::default(), next: Default::default(), area: None };
         if m.e.len() > FEW { m.index(); }
         m
     }

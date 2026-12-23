@@ -125,7 +125,7 @@ impl Interp {
         let key = (self.key_of(v), self.ver.get());
         if site.key.get() == key { return site.m.borrow().clone(); }
         let m = self.lookup(key.0, v, self.class_of(v), name);
-        site.key.set(key); site.core.set(m.is_none()); *site.m.borrow_mut() = m.clone();
+        site.key.set(key); site.field.set((0, 0)); site.core.set(m.is_none()); *site.m.borrow_mut() = m.clone();
         m
     }
     /// Calls a method from native code.
@@ -159,6 +159,7 @@ impl Interp {
         }
     }
     #[inline] fn frame(&self, m: &Rc<Method>, c: &Code, r: &Value, a: &[Value], b: Option<&Rc<ProcT>>) -> Rc<Frame> {
+        Self::see(m, r);
         // the frame of a call without blocks looks the same every time, as long as the receiver is the same
         let again = c.leaf && b.is_none() && !c.zsuper && match r { Class(_) => true, Obj(_) => true, _ => false };
         if again { if let Some(f) = &mut *m.frame.borrow_mut() { if match (&f.self_, r) { (Class(x), Class(y)) => Rc::ptr_eq(x, y), (Obj(x), Obj(y)) => Rc::ptr_eq(x, y), _ => false } { return f.clone(); }
@@ -168,6 +169,8 @@ impl Interp {
         if again { *m.frame.borrow_mut() = Some(f.clone()); }
         f
     }
+    /// Remembers one receiver, so machine code knows where its attributes are.
+    #[inline(always)] fn see(m: &Method, r: &Value) { if let Obj(_) = r { if let Nil = &*m.seen.borrow() {} else { return; } *m.seen.borrow_mut() = r.clone(); } }
     /// Variables for a call, all nil.
     #[inline] fn vars(m: &Method, c: &Code) -> Rc<Env> { match m.env.borrow_mut().pop() { Some(e) => e, None => Env::new(c.nslots, None) } }
     /// Keeps them for the next call, unless a block still uses them.
@@ -816,6 +819,7 @@ impl Interp {
         let l = code.params.slots.as_ref()?; if l.len() != c.args.len() || l.len() > 4 || self.depth.get() > 100_000 { return None; }
         // machine code is faster, the caller takes the normal way to it
         if code.jit[0].ready() { return None; } if code.jit[0].soon(self) { code.jit[0].get(self, &code.body, crate::jit::Kind::Method, false, v); return None; }
+        Self::see(m, v);
         let mut a = [0; 4]; for (x, n) in a.iter_mut().zip(&c.args) { *x = self.calc(n, env, me)?; }
         let new = Self::vars(m, code); for (i, x) in l.iter().zip(a) { new.set(*i as usize, Int(x)); }
         self.depth.set(self.depth.get() + 1);
@@ -1042,7 +1046,7 @@ impl Interp {
                 r
             }
             N::Def(single, name, c) => {
-                let mk = |o: &Rc<ClassT>| Rc::new(Method { name: *name, body: MBody::Code(c.clone()), owner: o.id, cref: if o.id == 0 { fr.cref.clone() } else { o.clone() }, frame: Default::default(), env: Default::default() });
+                let mk = |o: &Rc<ClassT>| Rc::new(Method { name: *name, body: MBody::Code(c.clone()), owner: o.id, cref: if o.id == 0 { fr.cref.clone() } else { o.clone() }, frame: Default::default(), env: Default::default(), seen: Default::default() });
                 if *single || !fr.public_def {
                     let Class(o) = &fr.self_ else { return self.err("TypeError", "singleton methods are only supported on classes") };
                     o.smethods.borrow_mut().insert(*name, mk(o));
@@ -1148,12 +1152,15 @@ impl Interp {
 /// Sum of a list that only holds integers. Small numbers need no overflow check, then the compiler can use wide instructions.
 pub fn int_sum(l: &[Value]) -> Option<i64> {
     if l.len() < 8 || l.len() > 1 << 16 { let mut t = 0i64; for x in l { let Int(x) = x else { return None }; t = t.checked_add(*x)?; } return Some(t); }
-    // a value is its kind and its content, one word each
+    // A value is its kind and its content, one word each. Both are added up together, that needs no sorting out: kinds that are
+    // not an integer and contents that are too big leave a bit in `bad`.
     let w = unsafe { std::slice::from_raw_parts(l.as_ptr() as *const [std::mem::MaybeUninit<u64>; 2], l.len()) };
-    let int = unsafe { *(&Int(0) as *const Value as *const u64) };
-    let mut other = 0; for x in w { other |= unsafe { x[0].assume_init() } ^ int; } if other != 0 { return None; }
-    let (mut t, mut big) = (0i64, 0i64); for x in w { let v = unsafe { x[1].assume_init() } as i64; t = t.wrapping_add(v); big |= v ^ (v >> 63); }
-    if big < 1 << 46 { return Some(t); }
+    let int = unsafe { *(&Int(0) as *const Value as *const u64) }; const SMALL: u64 = 1 << 45; const N: usize = 16;
+    let (mut sum, mut bad) = ([[0u64; 2]; N], [[0u64; 2]; N]); let mut c = w.chunks_exact(N);
+    for x in &mut c { for j in 0..N { let (k, v) = unsafe { (x[j][0].assume_init(), x[j][1].assume_init()) }; sum[j][0] = sum[j][0].wrapping_add(k); sum[j][1] = sum[j][1].wrapping_add(v); bad[j][0] |= k.wrapping_sub(int); bad[j][1] |= v.wrapping_add(SMALL); } }
+    let (mut t, mut kinds, mut big) = (0u64, 0, 0); for j in 0..N { t = t.wrapping_add(sum[j][1]); kinds |= bad[j][0]; big |= bad[j][1]; }
+    for x in c.remainder() { let (k, v) = unsafe { (x[0].assume_init(), x[1].assume_init()) }; t = t.wrapping_add(v); kinds |= k ^ int; big |= v.wrapping_add(SMALL); }
+    if kinds != 0 { return None; } if big < SMALL * 2 { return Some(t as i64); }
     let mut t = 0i64; for x in l { if let Int(x) = x { t = t.checked_add(*x)?; } } Some(t)
 }
 #[allow(non_snake_case)] #[inline(always)] pub fn Sym2(i: u32) -> Id { crate::value::Id(i) }

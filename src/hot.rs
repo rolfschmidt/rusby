@@ -50,6 +50,7 @@ fn hot1(r: &Value, n: u32, a: &Value) -> Option<Value> {
             _ if matches!(a, Obj(_)) && n != s::push => return None,
             s::include_q | s::exclude_q => Bool(Value::position(&l.borrow(), a).is_some() == (n == s::include_q)), s::push => { l.borrow_mut().push(a.clone()); r.clone() } s::index => Value::position(&l.borrow(), a).map_or(Nil, |i| Int(i as i64)), _ => return None,
         },
+        Range(q) => match (&q.0, &q.1, a) { (Int(x), Int(y), Int(i)) if matches!(n, s::include_q | s::exclude_q) => Bool((i >= x && if q.2 { i < y } else { i <= y }) == (n == s::include_q)), _ => return None },
         Vec2(v) => match (n, a) { (s::manhattan, Vec2(w)) => match (v.x.get(), v.y.get(), w.x.get(), w.y.get()) { (Num::I(x), Num::I(y), Num::I(p), Num::I(q)) => Int(x.checked_sub(p)?.checked_abs()?.checked_add(y.checked_sub(q)?.checked_abs()?)?), _ => return None }, _ => return None },
         Str(t) => { let Str(p) = a else { return None }; if Rc::ptr_eq(t, p) { return None; } let (t, p) = (t.s.borrow(), p.s.borrow()); match n { s::include_q => Bool(crate::find::find(&t, &p).is_some()), s::exclude_q => Bool(crate::find::find(&t, &p).is_none()), s::start_with_q | s::starts_with_q => Bool(t.starts_with(&**p)), s::end_with_q | s::ends_with_q => Bool(t.ends_with(&**p)), _ => return None } }
         _ => return None,
