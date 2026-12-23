@@ -1,13 +1,13 @@
-//! `rusby doc NAME`: searches docs/reference.md, which is part of the binary.
-const REFERENCE: &str = include_str!("../docs/reference.md");
+//! `rusby doc NAME`: searches the reference in the README, which is part of the binary.
+const REFERENCE: &str = include_str!("../README.md");
 
-/// Entries as (names, text). An entry starts with `### `.
+/// Entries as (names, text). An entry starts with `#### `.
 fn entries() -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = vec![];
     let mut open = false;
-    for l in REFERENCE.lines() {
-        if let Some(h) = l.strip_prefix("### ") { v.push((h.replace('`', ""), String::new())); open = true; continue; }
-        if l.starts_with("## ") { open = false; continue; }
+    for l in REFERENCE.lines().skip_while(|l| *l != "## Reference") {
+        if let Some(h) = l.strip_prefix("#### ") { v.push((h.replace('`', ""), String::new())); open = true; continue; }
+        if l.starts_with("### ") { open = false; continue; }
         if open && !l.starts_with("```") { let t = &mut v.last_mut().unwrap().1; t.push_str(l); t.push('\n'); }
     }
     v

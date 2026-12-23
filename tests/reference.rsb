@@ -1,10 +1,14 @@
-# Checks every `# =>` in docs/reference.md. With FILL=1 the file is printed with the current results.
+# Checks every `# =>` in the README. With FILL=1 the file is printed with the current results.
 fill = ENV['FILL'].present?
 bad = 0
 count = 0
 setup = []
 inside = false
-output = File.read(ENV['REFERENCE'] || 'docs/reference.md').split("\n", -1).map do |line|
+started = false
+output = File.read(ENV['REFERENCE'] || 'README.md').split("\n", -1).map do |line|
+  started ||= line == '## Reference'
+  next line if !started
+
   if line.start_with?('```')
     inside = line == '```ruby'
     setup = []
