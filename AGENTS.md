@@ -192,6 +192,9 @@ Measured before methods became a part of the machine code.
 
 - Estimates that were too small for a round of their own: `dup` of a short list takes 54 cycles and all short core methods (`h_hot`) together 9 s over all
   days. Without the four longest days machine code takes 17 s, checks of kinds 3.4 s and reference counters 3.8 s of that.
+- Remembering the hash of a list: all hashing together takes 2.8 s. The rest of the 29 s around hashes has many different causes, mostly waiting for the memory.
+- `(0..n).to_a.reverse.any?` without building the lists: 2023/22 from 7.9 s to 6.6 s at best, measured with a changed copy of the script.
+- Time in the kernel: 11 s over all days, more than half of it in 2025/12, which runs in parallel.
 - Asking for the entries of a list a few rounds ahead (`prefetcht0`): 2022/20 1.1 times as fast, but 2022/15 16 % and others 3 to 8 % slower.
 - MD5 with all rounds written out: only a few percent, every step waits for the one before.
 - Short texts without memory of their own brought little by themselves, because small blocks of memory are cheap here (`src/alloc.rs`). They pay off
@@ -203,7 +206,8 @@ Over all days the time is spread widely now: machine code 23 %, `[]` of a hash 6
 the 342 parts take 80 % of the time. Several of them mostly wait for the memory (2022/20, 2015/20, 2015/06).
 
 - Methods with a block as a part of the caller, and calls with a block without a new `ProcT`.
-- Remember the kind of a variable while translating, so integers are not checked again in the next expression.
+- Remember the kind of a variable while translating, so integers are not checked again in the next expression, and keep them in registers. The only idea left that
+  may save 5 s over all days (estimated, machine code takes about 30 s), but it changes large parts of `src/jit.rs`.
 - Iterators such as `each_slice`, `each_cons`, `sort_by` and `map.with_index` as a part of the code.
 - `hash[:name] = v` could remember the position like `hash[:name]` does.
 - `BigInt::parse` for thousands of digits, it is quadratic (2019/11).
