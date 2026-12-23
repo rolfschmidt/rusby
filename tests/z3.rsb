@@ -1,0 +1,53 @@
+# Needs the Debian package libz3-4.
+class Z3Test
+  def self.machine(px, py)
+    solver = Z3::Solver.new
+    a = Z3.Int('a')
+    b = Z3.Int('b')
+    solver.assert(a >= 0)
+    solver.assert(b >= 0)
+    solver.assert(94 * a + 22 * b == px)
+    solver.assert(34 * a + 67 * b == py)
+    return if !solver.satisfiable?
+
+    [solver.model[a].to_i, solver.model[b].to_i]
+  end
+
+  def self.real
+    solver = Z3::Solver.new
+    x = Z3.Real('x')
+    solver.assert(x * 2 == 5 - x + 0.5)
+    solver.satisfiable?
+    ["#{solver.model[x]}", solver.model[x].to_f.round(3)]
+  end
+
+  def self.fewest_presses
+    solver = Z3::Optimize.new
+    presses = 3.times.map { |i| Z3::Int("p#{i}") }
+    presses.each { |press| solver.assert(press >= 0) }
+    solver.assert((presses[0] + presses[1]) % 2 == 1)
+    solver.assert(([presses[1], presses[2]].sum % 2 == 1) == true)
+    solver.minimize(presses.sum)
+    raise 'z3-error' if !solver.satisfiable?
+
+    presses.map { solver.model[_1].to_i }
+  end
+
+  def self.logic
+    solver = Z3::Solver.new
+    x = Z3.Int('x')
+    solver.assert(Z3.Or(x == 3, x == 4))
+    solver.assert(x != 3)
+    solver.push
+    solver.assert(x > 4)
+    before = solver.satisfiable?
+    solver.pop
+    [before, solver.check, solver.model[x].to_i]
+  end
+end
+
+test Z3Test.machine(8400, 5400) == [80, 40]
+test Z3Test.machine(12748, 12176) == nil
+test Z3Test.real == ['11/6', 1.833]
+test Z3Test.fewest_presses == [0, 1, 0]
+test Z3Test.logic == [false, :sat, 4]

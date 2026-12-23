@@ -14,7 +14,7 @@ type NameNr = unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int;
 struct Lib { compile: Compile, md_new: MdNew, exec: Match, ovec: Ovec, jit: Jit, free: Free, md_free: Free, err: ErrMsg, name: NameNr }
 
 #[cfg(unix)]
-mod dl {
+pub mod dl {
     use super::*;
     extern "C" { fn dlopen(n: *const c_char, f: c_int) -> *mut c_void; fn dlsym(h: *mut c_void, n: *const c_char) -> *mut c_void; }
     pub const FILES: &[&str] = &["libpcre2-8.so.0", "libpcre2-8.so"];
@@ -22,7 +22,7 @@ mod dl {
     pub unsafe fn sym(h: *mut c_void, n: &CStr) -> *mut c_void { dlsym(h, n.as_ptr()) }
 }
 #[cfg(windows)]
-mod dl {
+pub mod dl {
     use super::*;
     extern "system" { fn LoadLibraryA(n: *const c_char) -> *mut c_void; fn GetProcAddress(h: *mut c_void, n: *const c_char) -> *mut c_void; }
     pub const FILES: &[&str] = &["libpcre2-8-0.dll", "pcre2-8.dll"];

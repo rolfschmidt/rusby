@@ -61,7 +61,7 @@ impl StrT {
 pub enum Value {
     Nil, Bool(bool), Int(i64), Float(f64), Sym(Id), Str(Rc<StrT>), Arr(Rc<RefCell<Vec<Value>>>), Hash(Rc<HashObj>), Set(Rc<HashObj>),
     Vec2(Rc<Vec2T>), Range(Rc<(Value, Value, bool)>), Proc(Rc<ProcT>), Regex(Rc<RegexT>), Obj(Rc<ObjT>), Class(Rc<ClassT>), Heap(Rc<HeapObj>),
-    Enum(Rc<(Value, Id, Vec<Value>)>), Match(Rc<MatchObj>),
+    Enum(Rc<(Value, Id, Vec<Value>)>), Match(Rc<MatchObj>), Z3(Rc<crate::z3::Z3T>),
 }
 use Value::*;
 
@@ -197,7 +197,7 @@ impl PartialEq for Value {
             (Range(a), Range(b)) => a.0 == b.0 && a.1 == b.1 && a.2 == b.2,
             (Proc(a), Proc(b)) => Rc::ptr_eq(a, b), (Regex(a), Regex(b)) => a.src == b.src && a.flags == b.flags,
             (Obj(a), Obj(b)) => Rc::ptr_eq(a, b) || a.class.id == b.class.id && a.class.struct_fields().map_or(false, |f| f.iter().all(|f| a.get(*f) == b.get(*f))),
-            (Class(a), Class(b)) => a.id == b.id, (Heap(a), Heap(b)) => Rc::ptr_eq(a, b),
+            (Class(a), Class(b)) => a.id == b.id, (Heap(a), Heap(b)) => Rc::ptr_eq(a, b), (Z3(a), Z3(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -215,7 +215,7 @@ impl Hash for Value {
             Range(r) => { r.0.hash(h); r.1.hash(h) }
             Obj(o) => if let Some(f) = o.class.struct_fields() { for f in f { o.get(f).hash(h) } } else { h.write_usize(Rc::as_ptr(o) as usize) },
             Class(c) => h.write_u64(c.id as u64), Proc(p) => h.write_usize(Rc::as_ptr(p) as usize), Heap(p) => h.write_usize(Rc::as_ptr(p) as usize),
-            Regex(r) => h.write(r.src.as_bytes()), Enum(e) => h.write_usize(Rc::as_ptr(e) as usize), Match(e) => h.write_usize(Rc::as_ptr(e) as usize),
+            Regex(r) => h.write(r.src.as_bytes()), Enum(e) => h.write_usize(Rc::as_ptr(e) as usize), Match(e) => h.write_usize(Rc::as_ptr(e) as usize), Z3(e) => h.write_usize(Rc::as_ptr(e) as usize),
         }
     }
 }

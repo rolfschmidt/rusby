@@ -255,9 +255,22 @@ steps, path = map.shortest_path(start, stop, skip_on: skip_on)
 | `Graph.new(edges)` | `all_distances`, `shortest_path`, `count_paths`, `minimum_cut` |
 | `[1..3, 2..5].add_ranges(8..9)` | Also `sub_ranges` and `intersect_ranges` |
 
+### Z3
+
+`Z3::Solver` and `Z3::Optimize` work like in the Ruby gem.
+
+```ruby
+solver = Z3::Solver.new
+a = Z3.Int('a')
+solver.assert(a >= 0)
+solver.assert(94 * a + 22 == 210)
+solver.model[a].to_i if solver.satisfiable?  # => 2
+```
+
+Also available: `Z3.Real`, `Z3.Bool`, `Z3.Or`, `Z3.And`, `Z3.Not`, `minimize` and `maximize`.
+
 ## Not supported yet
 
-- Z3
 - Integers beyond 64 bits
 - Subclasses of `String`, `Array`, `Hash` and `Set`
 - `Parallel` works, but runs one item after the other

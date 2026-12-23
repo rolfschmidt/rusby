@@ -8,6 +8,7 @@ command -v cargo >/dev/null || missing+=(cargo rustc)
 command -v cc    >/dev/null || missing+=(gcc libc6-dev)
 command -v curl  >/dev/null || missing+=(curl)
 ls /usr/lib/x86_64-linux-gnu/libpcre2-8.so.0 >/dev/null 2>&1 || missing+=(libpcre2-8-0)
+ls /usr/lib/x86_64-linux-gnu/libz3.so.4 >/dev/null 2>&1 || missing+=(libz3-4)
 
 if [ ${#missing[@]} -gt 0 ]; then
   echo "Missing Debian packages: ${missing[*]}"

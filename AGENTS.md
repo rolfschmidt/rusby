@@ -19,6 +19,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Helper behaviour | Where `helper.rb` changed Ruby (`lines`, `count`, descending ranges), its behaviour is the default |
 | Vectors | Mutable with reference semantics, like in Ruby. Hash, Set and Map keep their own copy of a vector key. Constants such as `DIR_UP` are locked |
 | Regex | PCRE2, loaded from the system library at runtime. `^`/`$` match at line breaks and `/m` lets `.` match newlines, as in Ruby |
+| Z3 | Follows the Ruby gem `z3`. The system library `libz3.so.4` is loaded on first use, everything else works without it |
 | Input | `file` and `file_test` download with `AOC_SESSION` and cache next to the script. The token goes to curl through stdin |
 | Integers | 64 bit, an overflow raises an error |
 | Dependencies | No crates |
@@ -33,7 +34,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | `src/builtins.rs` | Core methods, one function per type |
 | `src/prelude.rsb` | Core methods written in rusby, taken from `helper.rb` |
 | `src/value.rs` | Values, symbols, ordered hash |
-| `src/regex.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, puzzle input, RSpec converter, small-object allocator |
+| `src/regex.rs`, `src/z3.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, Z3, puzzle input, RSpec converter, small-object allocator |
 | `build.rs` | Turns every `s::name` in the sources into a symbol number. `_q` means `?`, `_x` means `!`, `op_add` means `+` |
 
 It walks the syntax tree directly. Bytecode or a JIT come only if measurements ask for it.
@@ -43,6 +44,7 @@ It walks the syntax tree directly. Bytecode or a JIT come only if measurements a
 ```bash
 cargo build --release
 target/release/rusby tests/rusby.rsb     # every line has to be ok
+target/release/rusby tests/z3.rsb        # every line has to be ok, needs libz3-4
 target/release/rusby tests/core.rsb      # output has to match Ruby with helper.rb
 ```
 
@@ -50,5 +52,4 @@ A new core method belongs into the function of its type in `src/builtins.rs`, wi
 
 ## Open
 
-- Z3 (used by three old solutions and 2026 day 7 part 2)
 - `Parallel` with real threads

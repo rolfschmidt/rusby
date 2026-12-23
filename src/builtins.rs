@@ -52,7 +52,7 @@ impl Interp {
         match v {
             Str(s) => o.push_str(&s.s.borrow()), Int(i) => { let _ = write!(o, "{i}"); } Nil => {} Sym(s) => o.push_str(&s.str()), Bool(b) => o.push_str(if *b { "true" } else { "false" }), Float(f) => o.push_str(&fmt_f(*f)),
             Vec2(p) => { self.to_s_into(&p.x.get().v(), o)?; o.push('_'); self.to_s_into(&p.y.get().v(), o)?; }
-            Class(c) => o.push_str(&c.name.str()),
+            Class(c) => o.push_str(&c.name.str()), Z3(x) => o.push_str(&self.z3_str(x)?),
             Match(m) => self.to_s_into(&m.g(0), o)?,
             Range(r) => { self.to_s_into(&r.0, o)?; o.push_str(if r.2 { "..." } else { ".." }); self.to_s_into(&r.1, o)?; }
             Obj(x) => {
@@ -178,6 +178,7 @@ impl Interp {
             Match(m) => match n.0 { s::op_idx => Some(match &a[0] { Int(i) => m.g(*i as usize), x => { let n = self.strg(Some(x))?; match m.re.name(&n) { Some(i) => m.g(i), None => return self.err("IndexError", format!("undefined group name: {n}")) } } }), s::captures => Some(Value::arr((1..m.c.len()).map(|i| m.g(i)).collect())), s::to_a => Some(Value::arr((0..m.c.len()).map(|i| m.g(i)).collect())),
                 s::pre_match => Some(Value::str(&m.s[..m.c[0].unwrap().0])), s::post_match => Some(Value::str(&m.s[m.c[0].unwrap().1..])), s::begin => Some(Int(m.s[..m.c[self.int(a.get(0))? as usize].unwrap().0].chars().count() as i64)), _ => None },
             Nil => match n.0 { s::to_a => Some(Value::arr(vec![])), s::to_i => Some(Int(0)), s::to_f => Some(Float(0.0)), s::to_h => Some(Value::hash(OMap::default())), s::op_and => Some(Bool(false)), s::op_or => Some(Bool(a[0].truthy())), _ => None },
+            Z3(x) => self.z3_method(r, x, n, a)?,
             Bool(x) => match n.0 { s::to_i => Some(Int(*x as i64)), s::op_and => Some(Bool(*x && a[0].truthy())), s::op_or => Some(Bool(*x || a[0].truthy())), s::op_xor => Some(Bool(*x != a[0].truthy())), _ => None },
         };
         if x.is_some() { return Ok(x); }
@@ -222,6 +223,7 @@ impl Interp {
         let arith = matches!(n.0, s::op_add | s::op_sub | s::op_mul | s::op_div | s::op_mod | s::modulo | s::op_pow | s::pow | s::op_lt | s::op_gt | s::op_le | s::op_ge | s::fdiv | s::div | s::divmod);
         if arith {
             let Some(q) = a.get(0) else { return self.err("ArgumentError", "wrong number of arguments") };
+            if let Z3(_) = q { return self.z3_op(n, r, q).map(Some); }
             if let (Int(x), Int(y)) = (r, q) {
                 let (x, y) = (*x, *y);
                 if y == 0 && matches!(n.0, s::op_div | s::op_mod | s::modulo | s::div | s::divmod) { return self.err("ZeroDivisionError", "divided by 0"); }
@@ -719,6 +721,7 @@ impl Interp {
                     k::RANGE => Range(Rc::new((a[0].clone(), a[1].clone(), a.get(2).map_or(false, |x| x.truthy())))), k::PROC => Proc(self.need(b)?.clone()), k::REGEX => return Ok(Some(self.regex(&self.strg(a.get(0))?, "")?)),
                     k::STRUCT => { let (p, _) = self.opts(a); let cl = self.make_class(intern(""), self.core[k::STRUCT].clone()); let mut f = vec![]; for x in p { f.push(intern(&self.strg(Some(x))?)); } *cl.fields.borrow_mut() = Some(f); let v = Class(cl.clone()); if let Some(b) = b { self.call_self(b, &v, Some(cl), &[])?; } v }
                     k::CLASS => { let sup = match a.get(0) { Some(Class(c)) => c.clone(), _ => self.core[0].clone() }; let cl = self.make_class(intern(""), sup); let v = Class(cl.clone()); if let Some(b) = b { self.call_self(b, &v, Some(cl), &[])?; } v }
+                    901 | 902 => self.z3_new(id == 902)?,
                     _ if c.module => return self.no_method(r, n),
                     _ => { let mut z = c.sup.clone(); while let Some(x) = z { if matches!(x.id as usize, k::HASH | k::ARR | k::SET | k::STR | k::VEC) { return self.err("NotImplementedError", format!("subclasses of {} are not supported", x.name.str())); } z = x.sup.clone(); } let v = Obj(Rc::new(ObjT { class: c.clone(), iv: Default::default() })); self.send(&v, Sym2(s::initialize), a, b)?; v }
                 })
@@ -741,6 +744,7 @@ impl Interp {
             ("Regexp", s::escape | s::quote) => Value::string(crate::regex::escape(&self.strg(a.get(0))?)), ("Regexp", s::union) => { let mut p = vec![]; for x in if let Some(Arr(l)) = a.get(0) { l.borrow().clone() } else { a.to_vec() } { p.push(match &x { Regex(r) => r.src.clone(), x => crate::regex::escape(&self.strg(Some(x))?) }); } self.regex(&p.join("|"), "")? }
             ("Math", s::sqrt) => { if f(0)? < 0.0 { return self.err("ArgumentError", "Numerical argument is out of domain - \"sqrt\""); } Float(f(0)?.sqrt()) } ("Integer", s::sqrt) => { let x = self.int(a.get(0))?; let mut y = (x as f64).sqrt() as i64; while y * y > x { y -= 1; } while (y + 1) * (y + 1) <= x { y += 1; } Int(y) }
             ("Math", s::log2) => Float(f(0)?.log2()), ("Math", s::log10) => Float(f(0)?.log10()), ("Math", s::log) => Float(if a.len() > 1 { f(0)?.log(f(1)?) } else { f(0)?.ln() }), ("Math", s::sin) => Float(f(0)?.sin()), ("Math", s::cos) => Float(f(0)?.cos()), ("Math", s::tan) => Float(f(0)?.tan()), ("Math", s::atan2) => Float(f(0)?.atan2(f(1)?)), ("Math", s::atan) => Float(f(0)?.atan()), ("Math", s::hypot) => Float(f(0)?.hypot(f(1)?)), ("Math", s::exp) => Float(f(0)?.exp()), ("Math", s::cbrt) => Float(f(0)?.cbrt()),
+            ("Z3", _) => return self.z3_module(n, a),
             ("Parallel", s::map | s::each | s::flat_map) => self.send(&a[0], n, &[], b)?, ("Marshal", s::load | s::dump) => if n.0 == s::load { self.deep_dup(&a[0]) } else { a[0].clone() },
             ("File", s::read) => { let p = self.strg(a.get(0))?; match std::fs::read_to_string(&p) { Ok(t) => Value::string(t), Err(e) => return self.err("StandardError", format!("{p}: {e}")) } } ("File", s::exist_q) => Bool(std::path::Path::new(&self.strg(a.get(0))?).exists()), ("File", s::write) => { let p = self.strg(a.get(0))?; if let Err(e) = std::fs::write(&p, self.strg(a.get(1))?) { return self.err("StandardError", format!("{p}: {e}")); } Nil } ("File", s::readlines) => { let p = self.strg(a.get(0))?; match std::fs::read_to_string(&p) { Ok(t) => Value::arr(t.lines().map(Value::str).collect()), Err(e) => return self.err("StandardError", format!("{p}: {e}")) } }
             ("Time", s::now) | ("Process", s::clock_gettime) => Float(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()), ("MD5", s::hexdigest) => Value::string(md5(self.strg(a.get(0))?.as_bytes())), ("ENV", s::op_idx) => std::env::var(self.strg(a.get(0))?).map_or(Nil, Value::string),

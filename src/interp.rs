@@ -12,7 +12,7 @@ pub const CORE: &[(&str, &str)] = &[("Object", ""), ("NilClass", "Object"), ("Tr
     ("Class", "Object"), ("Heap", "Object"), ("Enumerator", "Object"), ("MatchData", "Object"), ("Map", "Hash"), ("Struct", "Object"),
     ("Exception", "Object"), ("StandardError", "Exception"), ("RuntimeError", "StandardError"), ("ArgumentError", "StandardError"), ("NameError", "StandardError"), ("NoMethodError", "NameError"), ("TypeError", "StandardError"),
     ("ZeroDivisionError", "StandardError"), ("IndexError", "StandardError"), ("KeyError", "IndexError"), ("StopIteration", "IndexError"), ("RangeError", "StandardError"), ("SyntaxError", "Exception"), ("NotImplementedError", "Exception"),
-    ("Kernel", "+"), ("Comparable", "+"), ("Enumerable", "+"), ("Math", "+"), ("Parallel", "+"), ("Marshal", "+"), ("File", "+"), ("Time", "+"), ("Process", "+"), ("Module", "Object"), ("Digest", "+"), ("ENV", "+")];
+    ("Kernel", "+"), ("Comparable", "+"), ("Enumerable", "+"), ("Math", "+"), ("Parallel", "+"), ("Marshal", "+"), ("File", "+"), ("Time", "+"), ("Process", "+"), ("Module", "Object"), ("Digest", "+"), ("ENV", "+"), ("Z3", "+"), ("Z3::Expr", "Object")];
 pub mod k { pub const NIL: usize = 1; pub const TRUE: usize = 2; pub const FALSE: usize = 3; pub const INT: usize = 5; pub const FLOAT: usize = 6; pub const SYM: usize = 7; pub const STR: usize = 8;
     pub const ARR: usize = 9; pub const HASH: usize = 10; pub const SET: usize = 11; pub const VEC: usize = 12; pub const RANGE: usize = 13; pub const PROC: usize = 14; pub const REGEX: usize = 15; pub const CLASS: usize = 16;
     pub const HEAP: usize = 17; pub const ENUM: usize = 18; pub const MATCH: usize = 19; pub const MAP: usize = 20; pub const STRUCT: usize = 21; pub const EXC: usize = 22; }
@@ -45,6 +45,7 @@ impl Interp {
         kc("Float", "INFINITY", Float(f64::INFINITY)); kc("Float", "NAN", Float(f64::NAN)); kc("Float", "EPSILON", Float(f64::EPSILON)); kc("Math", "PI", Float(std::f64::consts::PI)); kc("Math", "E", Float(std::f64::consts::E));
         kc("Integer", "MAX", Int(i64::MAX)); kc("Digest", "MD5", Class(new_class(900, intern("MD5"), None, true, None)));
         kc("Process", "CLOCK_MONOTONIC", Int(1));
+        kc("Z3", "Solver", Class(new_class(901, intern("Z3::Solver"), None, false, None))); kc("Z3", "Optimize", Class(new_class(902, intern("Z3::Optimize"), None, false, None)));
         let main = Obj(Rc::new(ObjT { class: core[0].clone(), iv: Default::default() }));
         Interp { ver: Cell::new(1), ids: Cell::new(1000), line: Cell::new(0), core, globals: Default::default(), redef: Cell::new(false), mcache: Default::default(), last: RefCell::new(Nil), script: script.clone(), test_input: Cell::new(false), part2: Cell::new(false),
             stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script) }
@@ -69,7 +70,7 @@ impl Interp {
     // ---- classes and methods
     pub fn class_of(&self, v: &Value) -> &Rc<ClassT> {
         let i = match v { Nil => k::NIL, Bool(true) => k::TRUE, Bool(false) => k::FALSE, Int(_) => k::INT, Float(_) => k::FLOAT, Sym(_) => k::SYM, Str(_) => k::STR, Arr(_) => k::ARR, Hash(h) => if h.grid { k::MAP } else { k::HASH }, Set(_) => k::SET, Vec2(_) => k::VEC,
-            Range(_) => k::RANGE, Proc(_) => k::PROC, Regex(_) => k::REGEX, Obj(o) => { let p: *const Rc<ClassT> = &o.class; return unsafe { &*p }; } Class(_) => k::CLASS, Heap(_) => k::HEAP, Enum(_) => k::ENUM, Match(_) => k::MATCH };
+            Range(_) => k::RANGE, Proc(_) => k::PROC, Regex(_) => k::REGEX, Obj(o) => { let p: *const Rc<ClassT> = &o.class; return unsafe { &*p }; } Class(_) => k::CLASS, Heap(_) => k::HEAP, Enum(_) => k::ENUM, Match(_) => k::MATCH, Z3(_) => CORE.len() - 1 };
         &self.core[i]
     }
     pub fn mro(&self, c: &Rc<ClassT>, out: &mut Vec<Rc<ClassT>>) { out.push(c.clone()); for i in c.incs.borrow().iter().rev() { self.mro(i, out); } if let Some(s) = &c.sup { self.mro(s, out); } }
@@ -313,6 +314,10 @@ impl Interp {
                     match op { Op::Add => return Ok(Value::vi(ax + bx, ay + by)), Op::Sub => return Ok(Value::vi(ax - bx, ay - by)), Op::Eq => return Ok(Bool(ax == bx && ay == by)), Op::Ne => return Ok(Bool(ax != bx || ay != by)), _ => {} }
                 }
             }
+        }
+        if matches!(l, Z3(_)) || matches!(r, Z3(_)) {
+            let n = match op { Op::Add => s::op_add, Op::Sub => s::op_sub, Op::Mul => s::op_mul, Op::Div => s::op_div, Op::Mod => s::op_mod, Op::Lt => s::op_lt, Op::Gt => s::op_gt, Op::Le => s::op_le, Op::Ge => s::op_ge, Op::Eq => s::op_eq, Op::Ne => s::op_ne };
+            if !matches!(l, Nil) && !matches!(r, Nil) { return self.z3_op(Sym2(n), &l, &r); }
         }
         let n = match op { Op::Add => s::op_add, Op::Sub => s::op_sub, Op::Mul => s::op_mul, Op::Div => s::op_div, Op::Mod => s::op_mod, Op::Lt => s::op_lt, Op::Gt => s::op_gt, Op::Le => s::op_le, Op::Ge => s::op_ge, Op::Eq => return Ok(Bool(self.eq2(&l, &r, site)?)), Op::Ne => return Ok(Bool(!self.eq2(&l, &r, site)?)) };
         if self.redef.get() || matches!(l, Obj(_)) { if let Some(m) = self.find_site(&l, Sym2(n), site) { return self.invoke(&m, &l, std::slice::from_ref(&r), None); } }
