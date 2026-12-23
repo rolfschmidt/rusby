@@ -182,14 +182,24 @@ Measured before methods became a part of the machine code.
 | Index by position for vector keys, last hit in a hash | maps and sets of positions, repeated keys |
 | `delete_at` and `shift` move the shorter side | 2018/05 from 4.6 s to 1.2 s |
 
+### What did not help
+
+- Asking for the entries of a list a few rounds ahead (`prefetcht0`): 2022/20 1.1 times as fast, but 2022/15 16 % and others 3 to 8 % slower.
+- MD5 with all rounds written out: only a few percent, every step waits for the one before.
+- Short texts without memory of their own brought little by themselves, because small blocks of memory are cheap here (`src/alloc.rs`). They pay off
+  through fast comparing.
+
 ### Ideas
+
+Over all days the time is spread widely now: machine code 23 %, `[]` of a hash 6 %, `src/hot.rs` 7 %, giving memory back 5 %, everything else below 4 %. 50 of
+the 342 parts take 80 % of the time. Several of them mostly wait for the memory (2022/20, 2015/20, 2015/06).
 
 - Calls without `h_direct`: arguments straight into the variables of the callee, then a jump into its machine code.
 - Methods with a block as a part of the caller, and calls with a block without a new `ProcT`.
 - Remember the kind of a variable while translating, so integers are not checked again in the next expression.
-- Fewer reference counts: a value that only moves from one variable to another does not need any.
-- `hash[key]` as machine code, over all days this is the most frequent call that leaves it (470 million).
-- `blank?`, `to_s` and other methods of `src/hot.rs` with a known receiver: straight to the function without looking at the site.
+- Iterators such as `each_slice`, `each_cons`, `sort_by` and `map.with_index` as a part of the code.
+- `hash[key]` with a literal key: remember the position at the call site, records of the same shape have it at the same place.
+- `BigInt::parse` for thousands of digits, it is quadratic (2019/11).
 
 ### How to measure
 
