@@ -1,13 +1,13 @@
 #[global_allocator]
 static POOL: alloc::Pool = alloc::Pool;
 
-mod alloc; mod ast; mod builtins; mod convert; mod input; mod intloop; mod interp; mod lexer; mod parallel; mod parser; mod regex; mod value; mod z3;
+mod alloc; mod ast; mod builtins; mod convert; mod doc; mod input; mod intloop; mod interp; mod lexer; mod parallel; mod parser; mod regex; mod value; mod z3;
 use std::io::Write;
 use std::path::PathBuf;
 use value::{Ctrl, Value};
 
 const PRELUDE: &str = include_str!("prelude.rsb");
-const USAGE: &str = "usage: rusby FILE            run a script, the ending .rsb is optional\n       rusby DIR             run all scripts of a folder, `rusby .` for the current one\n       rusby -e CODE         run code from the command line\n       rusby check FILE...   only check the syntax\n       rusby convert FILE    print a Ruby/RSpec solution with `test` lines\n       rusby update          pull the latest version and rebuild";
+const USAGE: &str = "usage: rusby FILE            run a script, the ending .rsb is optional\n       rusby DIR             run all scripts of a folder, `rusby .` for the current one\n       rusby -e CODE         run code from the command line\n       rusby check FILE...   only check the syntax\n       rusby convert FILE    print a Ruby/RSpec solution with `test` lines\n       rusby doc [NAME]      explain a built-in function with its return value\n       rusby update          pull the latest version and rebuild";
 
 fn main() {
     // deep recursion is common in puzzles, so the interpreter gets its own big stack
@@ -48,6 +48,8 @@ fn run() -> i32 {
             return (bad > 0) as i32;
         }
         ["convert", f] => { match read(f) { Ok(t) => { print!("{}", convert::convert(&t)); return 0; } Err(e) => return e } }
+        ["doc"] => return doc::show(None),
+        ["doc", t] => return doc::show(Some(t)),
         ["-h" | "--help"] | [] => { println!("{USAGE}"); return 0; }
         ["update"] => {
             let dir = env!("CARGO_MANIFEST_DIR");

@@ -1,0 +1,39 @@
+# Checks every `# =>` in docs/reference.md. With FILL=1 the file is printed with the current results.
+fill = ENV['FILL'].present?
+bad = 0
+count = 0
+setup = []
+inside = false
+output = File.read(ENV['REFERENCE'] || 'docs/reference.md').split("\n", -1).map do |line|
+  if line.start_with?('```')
+    inside = line == '```ruby'
+    setup = []
+    next line
+  end
+  next line if !inside
+
+  code, expected = line.split(/\s+# => /, 2)
+  if expected.nil?
+    setup << line if !line.match?(/\bfile\b|file_test|test\?|part2\?/)
+    next line
+  end
+
+  begin
+    result = eval((setup + [code]).join("\n")).inspect
+  rescue => e
+    result = "#{e.class}: #{e.message}"
+  end
+  count += 1
+  if result != expected && !fill
+    bad += 1
+    puts "#{code}\n  expected: #{expected}\n  got:      #{result}"
+  end
+  setup << code
+  line.sub(/# => .*/) { "# => #{result}" }
+end
+if fill
+  print output.join("\n")
+else
+  puts "#{count} examples, #{bad} wrong"
+  exit if bad > 0
+end

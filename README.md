@@ -44,6 +44,7 @@ rusby update
 | `rusby day01` | Run a script, the ending `.rsb` is optional |
 | `rusby 2026` | Run all scripts of a folder, `rusby .` for the current one. `day00.rsb` is skipped |
 | `rusby -e 'puts [1, 2].sum'` | Run code from the command line |
+| `rusby doc flood_pos` | Explain a built-in function with an example and its return value |
 | `rusby check *.rsb` | Only check the syntax |
 | `rusby convert day01_spec.rb > day01.rsb` | Turn an RSpec solution into a rusby script |
 | `rusby update` | Pull the latest version and rebuild |
@@ -197,6 +198,9 @@ rusby uses PCRE2, including lookarounds, `\K`, backreferences and named groups.
 ```
 
 ## Puzzle helpers
+
+This is only a selection. All functions with examples and return values are in the [reference](docs/reference.md), or
+in the terminal with `rusby doc NAME`.
 
 ### Reading input
 

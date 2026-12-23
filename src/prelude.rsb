@@ -932,3 +932,55 @@ DIRS_DIAG = [
   DIR_RIGHT_UP,
 ]
 DIRS_ALL = DIRS_PLUS + DIRS_DIAG
+
+class Vector
+  def self.hidden_by_obstacle?(observer, target, obstacle, epsilon = 0.1)
+    to_target = target - observer
+    to_obstacle = obstacle - observer
+    return false if to_target.magnitude_sq < to_obstacle.magnitude_sq
+    cross_product = to_target.cross(to_obstacle)
+    return false if cross_product > epsilon
+    dot_product = to_target.dot(to_obstacle)
+    dot_product > 0 && dot_product < to_target.magnitude_sq
+  end
+
+  def can_see?(target, obstacles, epsilon = 0.1)
+    bminx, bmaxx = [self.x, target.x].min, [self.x, target.x].max
+    bminy, bmaxy = [self.y, target.y].min, [self.y, target.y].max
+    obstacles.none? do |obstacle|
+      next if !obstacle.x.between?(bminx, bmaxx)
+      next if !obstacle.y.between?(bminy, bmaxy)
+      self.class.hidden_by_obstacle?(self, target, obstacle, epsilon)
+    end
+  end
+
+  def self.visibility_list(list)
+    result = {}
+    list.each do |from|
+      list.each do |to|
+        next if from == to
+        result[from] ||= {}
+        result[to]   ||= {}
+        next if !result[from][to].nil?
+        can_see = from.can_see?(to, list)
+        result[from][to] = can_see
+        result[to][from] = can_see
+      end
+    end
+    result
+  end
+
+  def self.visibility_count(list)
+    visibility_list(list).to_h do |key, value|
+      [key, value.values.count(true)]
+    end
+  end
+end
+
+class Array
+  def pos(x, y)
+    return if !pos?(x: x, y: y)
+
+    self[y][x]
+  end
+end

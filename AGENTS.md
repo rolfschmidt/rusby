@@ -24,6 +24,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Input | `file` and `file_test` download with `AOC_SESSION` and cache next to the script. The token goes to curl through stdin |
 | Integers | 64 bit, an overflow raises an error |
 | Dependencies | No crates |
+| Documentation | Every helper has an entry with example and return value in `docs/reference.md`. `rusby doc NAME` searches it, a test checks the examples |
 | Benchmark | The 2026 days, compared with Ruby, in their own repository `advent-of-prompt`. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself |
 
 ## Layout
@@ -36,6 +37,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | `src/prelude.rsb` | Core methods written in rusby, taken from `helper.rb` |
 | `src/value.rs` | Values, symbols, ordered hash |
 | `src/regex.rs`, `src/z3.rs`, `src/parallel.rs`, `src/intloop.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, Z3, forked workers, integer loops, puzzle input, RSpec converter, small-object allocator |
+| `src/doc.rs`, `docs/reference.md` | `rusby doc` and its text, compiled into the binary |
 | `build.rs` | Turns every `s::name` in the sources into a symbol number. `_q` means `?`, `_x` means `!`, `op_add` means `+` |
 
 It walks the syntax tree directly, with a few shortcuts that never change a result:
@@ -52,10 +54,16 @@ Measure with `perf` before adding another one.
 ```bash
 cargo build --release
 target/release/rusby tests/rusby.rsb     # every line has to be ok
+target/release/rusby tests/reference.rsb # all examples of the reference have to be right
 target/release/rusby tests/parallel.rsb  # every line has to be ok
 target/release/rusby tests/z3.rsb        # every line has to be ok, needs libz3-4
 target/release/rusby tests/core.rsb      # output has to match Ruby with helper.rb
 target/release/rusby tests/loops.rsb     # output has to match Ruby with helper.rb
 ```
 
-A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`.
+A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`
+and an entry in `docs/reference.md`. Write `# => ?` as the result and let rusby fill it in:
+
+```bash
+FILL=1 rusby tests/reference.rsb > /tmp/reference.md && cp /tmp/reference.md docs/reference.md
+```

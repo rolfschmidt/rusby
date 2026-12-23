@@ -42,6 +42,10 @@ unsafe fn load() -> Option<&'static Api> {
     let mk_config: unsafe extern "C" fn() -> P = f!("Z3_mk_config");
     let mk_context: unsafe extern "C" fn(P) -> P = f!("Z3_mk_context");
     let c = mk_context(mk_config());
+    // the default handler ends the process, errors are read with Z3_get_error_code instead
+    unsafe extern "C" fn quiet(_: P, _: c_int) {}
+    let set_handler: unsafe extern "C" fn(P, unsafe extern "C" fn(P, c_int)) = f!("Z3_set_error_handler");
+    set_handler(c, quiet);
     let (int, real, boolean): (unsafe extern "C" fn(P) -> P, unsafe extern "C" fn(P) -> P, unsafe extern "C" fn(P) -> P) = (f!("Z3_mk_int_sort"), f!("Z3_mk_real_sort"), f!("Z3_mk_bool_sort"));
     Some(Box::leak(Box::new(Api {
         c, int: int(c), real: real(c), boolean: boolean(c), symbol: f!("Z3_mk_string_symbol"), constant: f!("Z3_mk_const"), numeral: f!("Z3_mk_numeral"), sort: f!("Z3_get_sort"), to_real: f!("Z3_mk_int2real"), tru: f!("Z3_mk_true"), fals: f!("Z3_mk_false"),

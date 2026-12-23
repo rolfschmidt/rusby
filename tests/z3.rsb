@@ -46,6 +46,13 @@ class Z3Test
   end
 end
 
+def model_too_early
+  Z3::Solver.new.model
+rescue => e
+  e.class.to_s
+end
+
+test model_too_early == 'StandardError'
 test Z3Test.machine(8400, 5400) == [80, 40]
 test Z3Test.machine(12748, 12176) == nil
 test Z3Test.real == ['11/6', 1.833]
