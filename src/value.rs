@@ -33,11 +33,11 @@ impl Id { pub fn str(self) -> Rc<str> { SYMS.with(|t| t.borrow().names[self.0 as
 pub struct Fx(u64);
 impl Hasher for Fx {
     fn finish(&self) -> u64 { self.0 ^ (self.0 >> 29) }
-    fn write(&mut self, b: &[u8]) { for c in b.chunks(8) { let mut x = [0u8; 8]; x[..c.len()].copy_from_slice(c); self.write_u64(u64::from_le_bytes(x)); } }
-    fn write_u8(&mut self, i: u8) { self.write_u64(i as u64) }
+    fn write(&mut self, b: &[u8]) { let mut c = b.chunks_exact(8); for x in &mut c { self.write_u64(u64::from_le_bytes(x.try_into().unwrap())); } let mut t = 0u64; for x in c.remainder() { t = t << 8 | *x as u64; } self.write_u64(t); }
+    #[inline] fn write_u8(&mut self, i: u8) { self.write_u64(i as u64) }
     fn write_u32(&mut self, i: u32) { self.write_u64(i as u64) }
-    fn write_u64(&mut self, i: u64) { self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95); }
-    fn write_i64(&mut self, i: i64) { self.write_u64(i as u64) }
+    #[inline(always)] fn write_u64(&mut self, i: u64) { self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95); }
+    #[inline(always)] fn write_i64(&mut self, i: i64) { self.write_u64(i as u64) }
     fn write_usize(&mut self, i: usize) { self.write_u64(i as u64) }
 }
 pub type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
@@ -51,13 +51,16 @@ impl Num {
 }
 pub struct Vec2T { pub x: Cell<Num>, pub y: Cell<Num>, pub frozen: Cell<bool> }
 
-pub struct StrT { pub s: RefCell<String>, ascii: Cell<u8> }
+pub struct StrT { pub s: RefCell<String>, ascii: Cell<u8>, pub frozen: Cell<bool>, hash: Cell<u64> }
 impl StrT {
     pub fn is_ascii(&self) -> bool { if self.ascii.get() == 0 { self.ascii.set(if self.s.borrow().is_ascii() { 1 } else { 2 }); } self.ascii.get() == 1 }
     pub fn touch(&self) { self.ascii.set(0); }
 }
 
-#[derive(Clone)]
+/// Copies plain values inline, only shared ones need the reference count.
+impl Clone for Value {
+    #[inline(always)] fn clone(&self) -> Value { match self { Nil => Nil, Int(i) => Int(*i), Bool(b) => Bool(*b), Float(f) => Float(*f), Sym(s) => Sym(*s), _ => self.share() } }
+}
 pub enum Value {
     Nil, Bool(bool), Int(i64), Float(f64), Sym(Id), Str(Rc<StrT>), Arr(Rc<RefCell<Vec<Value>>>), Hash(Rc<HashObj>), Set(Rc<HashObj>),
     Vec2(Rc<Vec2T>), Range(Rc<(Value, Value, bool)>), Proc(Rc<ProcT>), Regex(Rc<RegexT>), Obj(Rc<ObjT>), Class(Rc<ClassT>), Heap(Rc<HeapObj>),
@@ -67,7 +70,8 @@ use Value::*;
 
 pub struct MatchObj { pub re: Rc<RegexT>, pub s: String, pub c: Vec<Option<(usize, usize)>> }
 impl MatchObj { pub fn g(&self, i: usize) -> Value { match self.c.get(i) { Some(Some((a, b))) => Value::str(&self.s[*a..*b]), _ => Nil } } }
-pub struct HeapObj { pub v: RefCell<Vec<Value>>, pub cmp: Option<Rc<ProcT>> }
+/// With `keyed` the comparison looks like `f(a) < f(b)`, then `keys` holds f of every entry.
+pub struct HeapObj { pub v: RefCell<Vec<Value>>, pub keys: RefCell<Vec<Value>>, pub cmp: Option<Rc<ProcT>>, pub keyed: Option<bool> }
 pub struct ObjT { pub class: Rc<ClassT>, pub iv: RefCell<Vec<(Id, Value)>> }
 impl ObjT {
     pub fn get(&self, n: Id) -> Value { self.iv.borrow().iter().find(|x| x.0 == n).map_or(Nil, |x| x.1.clone()) }
@@ -91,10 +95,11 @@ impl ClassT {
 pub struct Env { pub vars: UnsafeCell<Vec<Value>>, pub parent: Option<Rc<Env>> }
 impl Env {
     pub fn new(n: usize, parent: Option<Rc<Env>>) -> Rc<Env> { Rc::new(Env { vars: UnsafeCell::new(vec![Nil; n]), parent }) }
-    // The interpreter is single threaded and no reference into `vars` outlives these calls.
-    #[inline(always)] pub fn get(&self, i: usize) -> Value { unsafe { (&*self.vars.get())[i].clone() } }
-    #[inline(always)] pub fn peek(&self, i: usize) -> Option<&Value> { unsafe { (&*self.vars.get()).get(i) } }
-    #[inline(always)] pub fn set(&self, i: usize, v: Value) { let _old = unsafe { std::mem::replace(&mut (&mut *self.vars.get())[i], v) }; }
+    // The interpreter is single threaded and no reference into `vars` outlives these calls. Slots come from the parser,
+    // which also counts them, so they are always inside of `vars`.
+    #[inline(always)] pub fn get(&self, i: usize) -> Value { unsafe { let v = &*self.vars.get(); debug_assert!(i < v.len()); v.get_unchecked(i).clone() } }
+    #[inline(always)] pub fn peek(&self, i: usize) -> Option<&Value> { unsafe { let v = &*self.vars.get(); debug_assert!(i < v.len()); Some(v.get_unchecked(i)) } }
+    #[inline(always)] pub fn set(&self, i: usize, v: Value) { unsafe { let s = &mut *self.vars.get(); debug_assert!(i < s.len()); std::mem::replace(s.get_unchecked_mut(i), v) }.discard(); }
 }
 pub struct Frame { pub self_: Value, pub cref: Rc<ClassT>, pub block: Option<Rc<ProcT>>, pub id: u32, pub meth: Option<Rc<Method>>, pub args: Vec<Value>, pub public_def: bool }
 
@@ -146,7 +151,7 @@ impl Clone for OMap { fn clone(&self) -> Self { let e: Vec<_> = self.e.iter().fi
 fn own_key(k: Value) -> Value {
     match &k {
         Value::Vec2(v) => { if v.frozen.get() { return k; } if Rc::strong_count(v) == 1 { v.frozen.set(true); return k; } let c = Vec2T { x: v.x.clone(), y: v.y.clone(), frozen: Cell::new(true) }; Value::Vec2(Rc::new(c)) }
-        Value::Str(s) if Rc::strong_count(s) > 1 => Value::str(&s.s.borrow()),
+        Value::Str(s) => { if s.frozen.get() { return k; } if Rc::strong_count(s) == 1 { s.frozen.set(true); return k; } Value::frozen(&s.s.borrow()) }
         _ => k,
     }
 }
@@ -173,8 +178,17 @@ impl HashObj {
 }
 
 impl Value {
+    #[inline(never)] fn share(&self) -> Value {
+        match self { Str(x) => Str(x.clone()), Arr(x) => Arr(x.clone()), Hash(x) => Hash(x.clone()), Set(x) => Set(x.clone()), Vec2(x) => Vec2(x.clone()), Range(x) => Range(x.clone()), Proc(x) => Proc(x.clone()), Regex(x) => Regex(x.clone()), Obj(x) => Obj(x.clone()), Class(x) => Class(x.clone()), Heap(x) => Heap(x.clone()), Enum(x) => Enum(x.clone()), Match(x) => Match(x.clone()), Z3(x) => Z3(x.clone()), _ => Nil }
+    }
+    pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().clone() } else { String::new() } }
+    #[inline(always)] pub fn plain(&self) -> bool { matches!(self, Nil | Int(_) | Bool(_) | Float(_) | Sym(_)) }
+    /// Drops without a call for plain values.
+    #[inline(always)] pub fn discard(self) { if self.plain() { std::mem::forget(self) } else { drop(self) } }
+    /// String that can be shared because nobody may change it.
+    pub fn frozen(x: &str) -> Value { let v = Value::str(x); if let Str(s) = &v { s.frozen.set(true); } v }
     pub fn str(x: &str) -> Value { Value::string(x.to_string()) }
-    pub fn string(x: String) -> Value { Str(Rc::new(StrT { s: RefCell::new(x), ascii: Cell::new(0) })) }
+    pub fn string(x: String) -> Value { Str(Rc::new(StrT { s: RefCell::new(x), ascii: Cell::new(0), frozen: Cell::new(false), hash: Cell::new(0) })) }
     pub fn arr(v: Vec<Value>) -> Value { Arr(Rc::new(RefCell::new(v))) }
     pub fn hash(m: OMap) -> Value { Hash(Rc::new(HashObj::new(m, false))) }
     pub fn set(m: OMap) -> Value { Set(Rc::new(HashObj::new(m, false))) }
@@ -190,10 +204,10 @@ impl PartialEq for Value {
         match (self, o) {
             (Nil, Nil) => true, (Bool(a), Bool(b)) => a == b, (Int(a), Int(b)) => a == b, (Float(a), Float(b)) => a == b,
             (Int(a), Float(b)) | (Float(b), Int(a)) => *a as f64 == *b,
-            (Sym(a), Sym(b)) => a == b, (Str(a), Str(b)) => Rc::ptr_eq(a, b) || *a.s.borrow() == *b.s.borrow(),
+            (Sym(a), Sym(b)) => a == b, (Str(a), Str(b)) => Rc::ptr_eq(a, b) || a.s.borrow().as_bytes() == b.s.borrow().as_bytes(),
             (Arr(a), Arr(b)) => Rc::ptr_eq(a, b) || *a.borrow() == *b.borrow(),
             (Hash(a), Hash(b)) | (Set(a), Set(b)) => Rc::ptr_eq(a, b) || { let (a, b) = (a.m.borrow(), b.m.borrow()); a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).map_or(false, |w| v == w)) },
-            (Vec2(a), Vec2(b)) => a.x.get().v() == b.x.get().v() && a.y.get().v() == b.y.get().v(),
+            (Vec2(a), Vec2(b)) => if let (Num::I(ax), Num::I(ay), Num::I(bx), Num::I(by)) = (a.x.get(), a.y.get(), b.x.get(), b.y.get()) { ax == bx && ay == by } else { a.x.get().v() == b.x.get().v() && a.y.get().v() == b.y.get().v() },
             (Range(a), Range(b)) => a.0 == b.0 && a.1 == b.1 && a.2 == b.2,
             (Proc(a), Proc(b)) => Rc::ptr_eq(a, b), (Regex(a), Regex(b)) => a.src == b.src && a.flags == b.flags,
             (Obj(a), Obj(b)) => Rc::ptr_eq(a, b) || a.class.id == b.class.id && a.class.struct_fields().map_or(false, |f| f.iter().all(|f| a.get(*f) == b.get(*f))),
@@ -208,10 +222,10 @@ impl Hash for Value {
         match self {
             Nil => h.write_u64(1), Bool(b) => h.write_u64(2 + *b as u64), Int(i) => h.write_i64(*i),
             Float(f) => if f.fract() == 0.0 && f.abs() < 9e15 { h.write_i64(*f as i64) } else { h.write_u64(f.to_bits()) },
-            Sym(x) => h.write_u64(x.0 as u64 + 0x1_0000_0000), Str(x) => { let b = x.s.borrow(); h.write(b.as_bytes()); h.write_u64(b.len() as u64) }
+            Sym(x) => h.write_u64(x.0 as u64 + 0x1_0000_0000), Str(x) => { let mut c = x.hash.get(); if c == 0 || !x.frozen.get() { let b = x.s.borrow(); let mut f = Fx::default(); f.write(b.as_bytes()); f.write_u64(b.len() as u64); c = f.finish() | 1; x.hash.set(c); } h.write_u64(c) }
             Arr(a) => { let a = a.borrow(); h.write_u64(a.len() as u64 + 77); for x in a.iter() { x.hash(h); } }
             Hash(m) | Set(m) => { let m = m.m.borrow(); let mut t = 0u64; for (k, v) in m.iter() { let mut f = Fx::default(); k.hash(&mut f); v.hash(&mut f); t = t.wrapping_add(f.finish()); } h.write_u64(t) }
-            Vec2(v) => { v.x.get().v().hash(h); v.y.get().v().hash(h) }
+            Vec2(v) => if let (Num::I(x), Num::I(y)) = (v.x.get(), v.y.get()) { h.write_i64(x); h.write_i64(y) } else { v.x.get().v().hash(h); v.y.get().v().hash(h) },
             Range(r) => { r.0.hash(h); r.1.hash(h) }
             Obj(o) => if let Some(f) = o.class.struct_fields() { for f in f { o.get(f).hash(h) } } else { h.write_usize(Rc::as_ptr(o) as usize) },
             Class(c) => h.write_u64(c.id as u64), Proc(p) => h.write_usize(Rc::as_ptr(p) as usize), Heap(p) => h.write_usize(Rc::as_ptr(p) as usize),

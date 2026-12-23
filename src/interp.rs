@@ -125,7 +125,7 @@ impl Interp {
                 if self.depth.get() > 200_000 { return self.err("StandardError", "stack level too deep"); }
                 let env = Env::new(c.nslots, None);
                 let fr = Rc::new(Frame { self_: r.clone(), cref: m.cref.clone(), block: b.cloned(), id: self.id(), meth: Some(m.clone()), args: if c.zsuper { a.to_vec() } else { vec![] }, public_def: true });
-                self.bind(&c.params, &env, &fr, a, true, b)?;
+                if c.params.plain == Some(a.len()) { for (i, v) in a.iter().enumerate() { env.set(i, v.clone()); } } else { self.bind(&c.params, &env, &fr, a, true, b)?; }
                 self.depth.set(self.depth.get() + 1);
                 let p2 = if m.name.0 == s::part2 { Some(self.part2.replace(true)) } else { None };
                 let res = self.eval(&c.body, &env, &fr);
@@ -228,7 +228,7 @@ impl Interp {
                 let spare = p.spare.borrow_mut().take();
                 let env = match spare { Some(e) => { let v = unsafe { &mut *e.vars.get() }; for x in v.iter_mut() { *x = Nil; } e } None => Env::new(c.nslots, p.env.clone()) };
                 let fr = p.frame.as_ref().unwrap();
-                if c.params.plain == Some(1) && !p.lambda { if let Some(v) = a.get(0) { env.set(0, v.clone()); } } else { self.bind(&c.params, &env, fr, a, p.lambda, None)?; }
+                if c.params.plain == Some(a.len()) { for (i, v) in a.iter().enumerate() { env.set(i, v.clone()); } } else if c.params.plain == Some(1) && !p.lambda { if let Some(v) = a.get(0) { env.set(0, v.clone()); } } else { self.bind(&c.params, &env, fr, a, p.lambda, None)?; }
                 let r = loop {
                     match self.eval(&c.body, &env, fr) {
                         Err(Ctrl::Next(v)) => break Ok(v),
@@ -414,10 +414,18 @@ impl Interp {
         match &n.k {
             N::LVar(0, i) => Ok(env.get(*i as usize)),
             N::Lit(v) => Ok(v.clone()),
+            N::LVar(1, i) => Ok(env.parent.as_ref().unwrap().get(*i as usize)),
+            N::Idx(b, site) => self.eval_idx(n, b, site, env, fr),
+            N::And(b) => { let l = self.eval(&b.0, env, fr)?; if l.truthy() { self.eval(&b.1, env, fr) } else { Ok(l) } }
+            N::Or(b) => { let l = self.eval(&b.0, env, fr)?; if l.truthy() { Ok(l) } else { self.eval(&b.1, env, fr) } }
+            N::Const(None, _, ver, cell) if ver.get() == self.ver.get() => Ok(cell.borrow().clone()),
+            N::True => Ok(Bool(true)), N::False => Ok(Bool(false)),
+            N::Next(v, false) => Err(Ctrl::Next(match v { Some(v) => self.eval(v, env, fr)?, None => Nil })),
+            N::Return(v) => Err(Ctrl::Return(fr.id, match v { Some(v) => self.eval(v, env, fr)?, None => Nil })),
             N::Bin(op, b, site) => { if let (Some(x), Some(y)) = (Self::peek(&b.0, env), Self::peek(&b.1, env)) { if let Some(v) = Self::int_op(*op, x, y) { return Ok(v); } } self.eval_bin(n, *op, b, site, env, fr) }
             N::Call(c) => { let r = self.eval_call(c, env, fr); if r.is_err() { self.mark_err(n, &r); } r }
             N::If(b) => if self.test(&b.0, env, fr)? { self.eval(&b.1, env, fr) } else { self.eval(&b.2, env, fr) },
-            N::Seq(l) => { let (last, init) = l.split_last().unwrap(); for x in init { self.eval(x, env, fr)?; } self.eval(last, env, fr) }
+            N::Seq(l) => { let (last, init) = l.split_last().unwrap(); for x in init { self.exec(x, env, fr)?; } self.eval(last, env, fr) }
             N::LAsgn(0, i, v) => { let v = self.eval(v, env, fr)?; env.set(*i as usize, v.clone()); Ok(v) }
             N::Not(e) => Ok(Bool(!self.test(e, env, fr)?)),
             N::Nil => Ok(Nil),
@@ -432,6 +440,44 @@ impl Interp {
             }
             _ => self.eval_more(n, env, fr),
         }
+    }
+    /// Runs a statement whose value nobody needs.
+    fn exec(&self, n: &Node, env: E, fr: F) -> Res<()> {
+        match &n.k {
+            N::OpAsgn(b, op) => {
+                if let (N::LAsgn(d @ (0 | 1), i, _), Some(y)) = (&b.0.k, Self::peek(&b.1, env)) {
+                    let e = if *d == 0 { env } else { env.parent.as_ref().unwrap() };
+                    if let Some(Int(x)) = e.peek(*i as usize) {
+                        let v = match op.0 { s::op_add => x.checked_add(y), s::op_sub => x.checked_sub(y), _ => None };
+                        if let Some(v) = v { e.set(*i as usize, Int(v)); return Ok(()); }
+                    }
+                }
+                self.eval_more(n, env, fr)?.discard();
+            }
+            N::LAsgn(0, i, v) => { let v = self.eval(v, env, fr)?; env.set(*i as usize, v); }
+            N::If(b) => return if self.test(&b.0, env, fr)? { self.exec(&b.1, env, fr) } else { self.exec(&b.2, env, fr) },
+            N::Seq(l) => for x in l { self.exec(x, env, fr)?; },
+            N::Nil => {}
+            _ => self.eval(n, env, fr)?.discard(),
+        }
+        Ok(())
+    }
+    /// Reference to a local variable. Only valid until the next evaluation.
+    #[inline(always)] fn local<'a>(n: &Node, env: E<'a>) -> Option<&'a Value> { match &n.k { N::LVar(0, i) => env.peek(*i as usize), N::LVar(1, i) => env.parent.as_ref().unwrap().peek(*i as usize), _ => None } }
+    #[inline(never)] fn eval_idx(&self, n: &Node, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
+        if !self.redef.get() {
+            // list[1] and hash[key] on a local variable, without touching the reference count
+            if let (Some(Arr(a)), Some(i)) = (Self::local(&b.0, env), Self::peek(&b.1, env)) { let a = a.borrow(); let j = if i < 0 { i + a.len() as i64 } else { i }; return Ok(if j < 0 { Nil } else { a.get(j as usize).cloned().unwrap_or(Nil) }); }
+            if let N::LVar(..) = b.0.k {
+                let t; let k = match &b.1.k { N::Str(_, v) => v, _ => { t = self.eval(&b.1, env, fr)?; &t } };
+                if let Some(Hash(h)) = Self::local(&b.0, env) { if let Some(v) = h.m.borrow().get(k) { return Ok(v.clone()); } }
+                let r = self.eval(&b.0, env, fr)?; self.mark(n);
+                return self.index(&r, k.clone(), site);
+            }
+        }
+        let r = self.eval(&b.0, env, fr)?; let i = self.eval(&b.1, env, fr)?;
+        self.mark(n);
+        self.index(&r, i, site)
     }
     /// Integer value of a local variable or literal without cloning.
     #[inline(always)] fn peek(n: &Node, env: E) -> Option<i64> {
@@ -456,6 +502,13 @@ impl Interp {
         Ok(self.eval(n, env, fr)?.truthy())
     }
     #[inline(never)] fn eval_bin(&self, n: &Node, op: Op, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
+        if let (N::Str(_, v), Op::Eq | Op::Ne, false) = (&b.1.k, op, self.redef.get()) {
+            let hit = |l: &Value| -> Option<bool> { match l { Obj(_) | Z3(_) => None, l => Some((l == v) == (op == Op::Eq)) } };
+            if let Some(l) = Self::local(&b.0, env) { if let Some(h) = hit(l) { return Ok(Bool(h)); } }
+            let l = self.eval(&b.0, env, fr)?; if let Some(h) = hit(&l) { return Ok(Bool(h)); }
+            self.mark(n);
+            return self.bin(op, l, Value::frozen(&v.to_text()), site);
+        }
         let l = self.eval(&b.0, env, fr)?; let r = self.eval(&b.1, env, fr)?;
         if let (Int(x), Int(y)) = (&l, &r) { if let Some(v) = Self::int_op(op, *x, *y) { return Ok(v); } }
         self.mark(n);
@@ -463,13 +516,10 @@ impl Interp {
     }
     #[inline(never)] fn eval_more(&self, n: &Node, env: E, fr: F) -> Res {
         match &n.k {
-            N::Placeholder => Ok(Nil), N::True => Ok(Bool(true)), N::False => Ok(Bool(false)), N::SelfV => Ok(fr.self_.clone()),
-            N::Str(x) => Ok(Value::str(x)),
+            N::Placeholder => Ok(Nil), N::SelfV => Ok(fr.self_.clone()),
+            N::Str(x, _) => Ok(Value::str(x)),
             N::LVar(d, i) => { let mut e = env; for _ in 0..*d { e = e.parent.as_ref().unwrap(); } Ok(e.get(*i as usize)) }
             N::LAsgn(d, i, v) => { let v = self.eval(v, env, fr)?; let mut e = env; for _ in 0..*d { e = e.parent.as_ref().unwrap(); } e.set(*i as usize, v.clone()); Ok(v) }
-            N::Idx(b, site) => { let r = self.eval(&b.0, env, fr)?; let i = self.eval(&b.1, env, fr)?; self.mark(n); self.index(&r, i, site) }
-            N::And(b) => { let l = self.eval(&b.0, env, fr)?; if l.truthy() { self.eval(&b.1, env, fr) } else { Ok(l) } }
-            N::Or(b) => { let l = self.eval(&b.0, env, fr)?; if l.truthy() { Ok(l) } else { self.eval(&b.1, env, fr) } }
             N::IVar(s) => Ok(self.iv_get(&fr.self_, *s)),
             N::IAsgn(s, v) => { let v = self.eval(v, env, fr)?; self.iv_set(&fr.self_, *s, v.clone())?; Ok(v) }
             N::GVar(x) => { let nm = x.str(); if &*nm == "~" { return Ok(self.last.borrow().clone()); } if &*nm == "0" { return Ok(Value::str(&self.script.to_string_lossy())); } Ok(self.globals.borrow().get(x).cloned().unwrap_or(Nil)) }
@@ -486,12 +536,12 @@ impl Interp {
                 self.mark(n);
                 match self.const_get(&fr.cref, *name) { Some(v) => { ver.set(self.ver.get()); *cell.borrow_mut() = v.clone(); Ok(v) } None => self.err("NameError", format!("uninitialized constant {}", name.str())) }
             }
-            N::DStr(p) => { let mut o = String::new(); for x in p { match &x.k { N::Str(t) => o.push_str(t), _ => { let v = self.eval(x, env, fr)?; self.to_s_into(&v, &mut o)?; } } } Ok(Value::string(o)) }
+            N::DStr(p) => { let mut o = String::new(); for x in p { match &x.k { N::Str(t, _) => o.push_str(t), _ => { let v = self.eval(x, env, fr)?; self.to_s_into(&v, &mut o)?; } } } Ok(Value::string(o)) }
             N::DSym(p) => { let mut o = String::new(); for x in p { let v = self.eval(x, env, fr)?; self.to_s_into(&v, &mut o)?; } Ok(Value::sym(&o)) }
             N::Regex(p, f, cache) => {
                 if let Some(v) = &*cache.borrow() { return Ok(v.clone()); }
                 let mut o = String::new(); let mut fixed = true;
-                for x in p { match &x.k { N::Str(t) => o.push_str(t), _ => { fixed = false; match self.eval(x, env, fr)? { Regex(r) => { o += "(?:"; o += &r.src; o.push(')'); } v => self.to_s_into(&v, &mut o)? } } } }
+                for x in p { match &x.k { N::Str(t, _) => o.push_str(t), _ => { fixed = false; match self.eval(x, env, fr)? { Regex(r) => { o += "(?:"; o += &r.src; o.push(')'); } v => self.to_s_into(&v, &mut o)? } } } }
                 self.mark(n);
                 let v = self.regex(&o, f)?;
                 if fixed { *cache.borrow_mut() = Some(v.clone()); }
@@ -517,12 +567,15 @@ impl Interp {
             }
             N::OrAsgn(b) => self.op_asgn(&b.0, env, fr, &mut |cur| if cur.truthy() { Ok(None) } else { self.eval(&b.1, env, fr).map(Some) }),
             N::AndAsgn(b) => self.op_asgn(&b.0, env, fr, &mut |cur| if !cur.truthy() { Ok(None) } else { self.eval(&b.1, env, fr).map(Some) }),
-            N::While { cond, body, neg, post } => {
+            N::While { cond, body, neg, post, fast } => {
                 let mut first = *post;
+                let mut tries = if first || self.redef.get() { 0 } else { 2 };
                 loop {
+                    // variables may get their first value in the first round, so try twice
+                    if tries > 0 { tries -= 1; if let Some(l) = fast.get_or_init(|| crate::intloop::IntLoop::compile(cond, body, *neg)) { self.mark(n); if self.run_int_loop(l, env)? { return Ok(Nil); } } else { tries = 0; } }
                     if !first && self.test(cond, env, fr)? == *neg { return Ok(Nil); }
                     first = false;
-                    match self.eval(body, env, fr) { Ok(_) | Err(Ctrl::LoopNext) => {} Err(Ctrl::LoopBreak(v)) => return Ok(v), Err(e) => return Err(e) }
+                    match self.exec(body, env, fr) { Ok(_) | Err(Ctrl::LoopNext) => {} Err(Ctrl::LoopBreak(v)) => return Ok(v), Err(e) => return Err(e) }
                 }
             }
             N::Case(subj, whens, els) => {
@@ -531,6 +584,7 @@ impl Interp {
                     for c in cs {
                         let hit = match (&c.k, &sv) {
                             (N::Splat(e), Some(v)) => { let l = self.eval(e, env, fr)?; let mut h = false; for x in self.to_vec(&l)? { if self.case_eq(&x, v)? { h = true; break; } } h }
+                            (N::Str(_, x), Some(v)) if !self.redef.get() => x == v,
                             (_, Some(v)) => { let x = self.eval(c, env, fr)?; self.case_eq(&x, v)? }
                             (_, None) => self.eval(c, env, fr)?.truthy(),
                         };

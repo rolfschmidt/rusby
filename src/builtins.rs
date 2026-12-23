@@ -1,4 +1,5 @@
 //! Core methods of all built-in classes.
+use crate::ast::{Node, Op, N};
 use crate::interp::{k, Interp, Sym2};
 use crate::value::{Value::*, *};
 use std::cell::RefCell;
@@ -150,7 +151,7 @@ impl Interp {
     }
     pub fn dup(&self, v: &Value) -> Value {
         match v {
-            Str(s) => Value::str(&s.s.borrow()), Arr(a) => Value::arr(a.borrow().clone()), Vec2(p) => Value::vec2(p.x.get(), p.y.get()), Heap(h) => Heap(Rc::new(HeapObj { v: RefCell::new(h.v.borrow().clone()), cmp: h.cmp.clone() })),
+            Str(s) => Value::str(&s.s.borrow()), Arr(a) => Value::arr(a.borrow().clone()), Vec2(p) => Value::vec2(p.x.get(), p.y.get()), Heap(h) => Heap(Rc::new(HeapObj { v: RefCell::new(h.v.borrow().clone()), keys: RefCell::new(h.keys.borrow().clone()), cmp: h.cmp.clone(), keyed: h.keyed })),
             Hash(h) | Set(h) => { let n = HashObj::new(h.m.borrow().clone(), h.grid); *n.def.borrow_mut() = h.def.borrow().clone(); *n.def_proc.borrow_mut() = h.def_proc.borrow().clone(); n.bounds.set(h.bounds.get()); if let Set(_) = v { Set(Rc::new(n)) } else { Hash(Rc::new(n)) } }
             Obj(o) => Obj(Rc::new(ObjT { class: o.class.clone(), iv: RefCell::new(o.iv.borrow().clone()) })), x => x.clone(),
         }
@@ -197,7 +198,7 @@ impl Interp {
             s::hash => { let mut f = Fx::default(); std::hash::Hash::hash(r, &mut f); Int((std::hash::Hasher::finish(&f) >> 2) as i64) }
             s::object_id => Int(match r { Int(i) => 2 * i + 1, Obj(o) => Rc::as_ptr(o) as usize as i64, Arr(o) => Rc::as_ptr(o) as usize as i64, Str(o) => Rc::as_ptr(o) as usize as i64, _ => 8 }),
             s::is_a_q | s::kind_of_q | s::instance_of_q => { let Class(c) = &a[0] else { return self.err("TypeError", "class or module required") }; Bool(match r { Class(_) => c.id == k::CLASS as u32 || c.id == 0, _ => { let mut l = vec![]; self.mro(self.class_of(r), &mut l); l.iter().any(|x| x.id == c.id) } }) }
-            s::dup | s::clone => self.dup(r), s::deep_dup => self.deep_dup(r), s::itself | s::freeze => { if let Vec2(v) = r { if n.0 == s::freeze { v.frozen.set(true); } } r.clone() } s::frozen_q => Bool(match r { Vec2(v) => v.frozen.get(), _ => false }),
+            s::dup | s::clone => self.dup(r), s::deep_dup => self.deep_dup(r), s::itself | s::freeze => { if n.0 == s::freeze { match r { Vec2(v) => v.frozen.set(true), Str(t) => t.frozen.set(true), _ => {} } } r.clone() } s::frozen_q => Bool(match r { Vec2(v) => v.frozen.get(), Str(t) => t.frozen.get(), _ => false }),
             s::then | s::yield_self => self.call1(self.need(b)?, r.clone())?, s::tap => { self.call1(self.need(b)?, r.clone())?; r.clone() }
             s::in_q => self.send(&a[0], Sym2(s::include_q), std::slice::from_ref(r), None)?,
             s::send | s::public_send | s::__send__ => { let m = intern(&self.strg(a.get(0))?); self.send_any(r, m, &a[1..], b)? }
@@ -316,6 +317,7 @@ impl Interp {
         let st = |x: String| Ok(Some(Value::string(x)));
         let strs = |l: Vec<String>| Value::arr(l.into_iter().map(Value::string).collect());
         let nm = n.0;
+        if t.frozen.get() && (matches!(nm, s::op_shl | s::concat | s::op_idxset | s::insert | s::prepend | s::replace | s::clear) || n.str().ends_with('!') && nm != s::op_not) { return self.err("RuntimeError", format!("can't modify frozen String: {}", self.inspect(r)?)); }
         // bang variants replace the content and return nil if nothing changed
         if matches!(nm, s::gsub_x | s::sub_x | s::upcase_x | s::downcase_x | s::reverse_x | s::strip_x | s::chomp_x | s::tr_x | s::delete_x | s::squeeze_x | s::succ_x | s::next_x | s::capitalize_x) {
             let base = n.str(); let v = self.string(r, t, intern(&base[..base.len() - 1]), a, b)?.unwrap(); let Str(x) = &v else { ok!(v) }; let x = x.s.borrow().clone();
@@ -683,12 +685,25 @@ impl Interp {
         ok!(match n.0 { s::call | s::op_idx | s::yield_ | s::op_eqq => self.call(p, a)?, s::to_proc => Proc(p.clone()), s::lambda_q => Bool(p.lambda), s::arity => Int(match &p.body { PBody::Code(c) => c.params.req.len() as i64, _ => -1 }), s::curry => return self.err("NotImplementedError", "curry is not supported"),
             s::op_shr => { let (p, q) = (p.clone(), a[0].clone()); Proc(ProcT::native(move |t, a| { let v = t.call(&p, a)?; t.send(&q, Sym2(s::call), &[v], None) })) } _ => return Ok(None) })
     }
-    fn heap_lt(&self, h: &HeapObj, a: &Value, b: &Value) -> Res<bool> { match &h.cmp { Some(c) => { if let PBody::Sym(_) = c.body { return Ok(self.call(c, &[a.clone(), b.clone()])?.truthy()); } Ok(self.call(c, &[a.clone(), b.clone()])?.truthy()) } None => Ok(self.cmp(a, b)?.is_lt()) } }
+    /// Is entry `i` in front of entry `j`?
+    fn heap_lt(&self, h: &HeapObj, i: usize, j: usize) -> Res<bool> {
+        if let Some(gt) = h.keyed {
+            let (x, y) = { let k = h.keys.borrow(); if let (Int(x), Int(y)) = (&k[i], &k[j]) { return Ok(if gt { x > y } else { x < y }); } (k[i].clone(), k[j].clone()) };
+            return Ok(self.send(&x, Sym2(if gt { s::op_gt } else { s::op_lt }), &[y], None)?.truthy());
+        }
+        let (x, y) = { let v = h.v.borrow(); (v[i].clone(), v[j].clone()) };
+        match &h.cmp { Some(c) => Ok(self.call(c, &[x, y])?.truthy()), None => Ok(self.cmp(&x, &y)?.is_lt()) }
+    }
+    fn heap_key_of(&self, h: &HeapObj, x: &Value) -> Res {
+        let p = h.cmp.as_ref().unwrap(); let PBody::Code(c) = &p.body else { return Ok(Nil) }; let N::Bin(_, b, _) = &c.body.k else { return Ok(Nil) };
+        let env = Env::new(c.nslots, p.env.clone()); env.set(0, x.clone());
+        self.eval(&b.0, &env, p.frame.as_ref().unwrap())
+    }
     fn heap(&self, r: &Value, h: &HeapObj, n: Id, a: &[Value]) -> Opt {
         ok!(match n.0 {
-            s::op_shl | s::push | s::add => { for x in a { let mut i = h.v.borrow().len(); h.v.borrow_mut().push(x.clone()); while i > 0 { let p = (i - 1) / 2; let (y, z) = { let v = h.v.borrow(); (v[i].clone(), v[p].clone()) }; if !self.heap_lt(h, &y, &z)? { break; } h.v.borrow_mut().swap(i, p); i = p; } } r.clone() }
-            s::pop | s::shift => { let mut v = h.v.borrow_mut(); let Some(l) = v.pop() else { ok!(Nil) }; if v.is_empty() { ok!(l) } let top = std::mem::replace(&mut v[0], l); let c = v.len(); drop(v); let mut i = 0; loop { let mut m = i; for j in [2 * i + 1, 2 * i + 2] { if j < c { let (y, z) = { let v = h.v.borrow(); (v[j].clone(), v[m].clone()) }; if self.heap_lt(h, &y, &z)? { m = j; } } } if m == i { break; } h.v.borrow_mut().swap(i, m); i = m; } top }
-            s::peek | s::first | s::min => h.v.borrow().first().cloned().unwrap_or(Nil), s::size | s::length | s::count => Int(h.v.borrow().len() as i64), s::empty_q => Bool(h.v.borrow().is_empty()), s::clear => { h.v.borrow_mut().clear(); r.clone() } s::to_a => Value::arr(h.v.borrow().clone()), _ => return Ok(None),
+            s::op_shl | s::push | s::add => { for x in a { if h.keyed.is_some() { let k = self.heap_key_of(h, x)?; h.keys.borrow_mut().push(k); } let mut i = h.v.borrow().len(); h.v.borrow_mut().push(x.clone()); while i > 0 { let p = (i - 1) / 2; if !self.heap_lt(h, i, p)? { break; } h.swap(i, p); i = p; } } r.clone() }
+            s::pop | s::shift => { let c = h.v.borrow().len(); if c == 0 { ok!(Nil) } h.swap(0, c - 1); let top = h.v.borrow_mut().pop().unwrap(); h.keys.borrow_mut().pop(); let c = c - 1; let mut i = 0; loop { let mut m = i; for j in [2 * i + 1, 2 * i + 2] { if j < c && self.heap_lt(h, j, m)? { m = j; } } if m == i { break; } h.swap(i, m); i = m; } top }
+            s::peek | s::first | s::min => h.v.borrow().first().cloned().unwrap_or(Nil), s::size | s::length | s::count => Int(h.v.borrow().len() as i64), s::empty_q => Bool(h.v.borrow().is_empty()), s::clear => { h.v.borrow_mut().clear(); h.keys.borrow_mut().clear(); r.clone() } s::to_a => Value::arr(h.v.borrow().clone()), _ => return Ok(None),
         })
     }
 
@@ -717,7 +732,7 @@ impl Interp {
                     k::ARR => match a { [] => Value::arr(vec![]), [Arr(l)] => Value::arr(l.borrow().clone()), _ => { let c = self.int(a.get(0))?; let mut v = Vec::with_capacity(c.max(0) as usize); for i in 0..c { v.push(match b { Some(b) => self.call1(b, Int(i))?, None => a.get(1).cloned().unwrap_or(Nil) }); } Value::arr(v) } },
                     k::STR => Value::string(match a.get(0) { Some(x) => self.strg(Some(x))?, None => String::new() }),
                     k::VEC => { let (Some(x), Some(y)) = (a.get(0).and_then(Num::of), a.get(1).and_then(Num::of)) else { return self.err("TypeError", "Vector.new needs two numbers") }; Value::vec2(x, y) }
-                    k::HEAP => Heap(Rc::new(HeapObj { v: RefCell::new(vec![]), cmp: match (b, a.get(0)) { (Some(b), _) => Some(b.clone()), (_, Some(Sym(x))) => Some(Rc::new(ProcT { body: PBody::Sym(*x), env: None, frame: None, lambda: true, tag: 0, spare: RefCell::new(None) })), _ => None } })),
+                    k::HEAP => { let cmp = match (b, a.get(0)) { (Some(b), _) => Some(b.clone()), (_, Some(Sym(x))) => Some(Rc::new(ProcT { body: PBody::Sym(*x), env: None, frame: None, lambda: true, tag: 0, spare: RefCell::new(None) })), _ => None }; let keyed = cmp.as_ref().and_then(heap_key); Heap(Rc::new(HeapObj { v: RefCell::new(vec![]), keys: RefCell::new(vec![]), cmp, keyed })) }
                     k::RANGE => Range(Rc::new((a[0].clone(), a[1].clone(), a.get(2).map_or(false, |x| x.truthy())))), k::PROC => Proc(self.need(b)?.clone()), k::REGEX => return Ok(Some(self.regex(&self.strg(a.get(0))?, "")?)),
                     k::STRUCT => { let (p, _) = self.opts(a); let cl = self.make_class(intern(""), self.core[k::STRUCT].clone()); let mut f = vec![]; for x in p { f.push(intern(&self.strg(Some(x))?)); } *cl.fields.borrow_mut() = Some(f); let v = Class(cl.clone()); if let Some(b) = b { self.call_self(b, &v, Some(cl), &[])?; } v }
                     k::CLASS => { let sup = match a.get(0) { Some(Class(c)) => c.clone(), _ => self.core[0].clone() }; let cl = self.make_class(intern(""), sup); let v = Class(cl.clone()); if let Some(b) = b { self.call_self(b, &v, Some(cl), &[])?; } v }
@@ -800,6 +815,21 @@ impl Interp {
         if n.contains('/') && n.starts_with('.') { return self.err("StandardError", format!("cannot load such file -- {n}")); }
         Ok(false)
     }
+}
+
+impl HeapObj { fn swap(&self, i: usize, j: usize) { self.v.borrow_mut().swap(i, j); if self.keyed.is_some() { self.keys.borrow_mut().swap(i, j); } } }
+/// Recognizes `|a, b| f(a) < f(b)` with the same simple calculation on both sides. The result says if it is `>`.
+fn heap_key(p: &Rc<ProcT>) -> Option<bool> {
+    fn same(l: &Node, r: &Node) -> bool {
+        match (&l.k, &r.k) {
+            (N::LVar(0, 0), N::LVar(0, 1)) => true, (N::Lit(x), N::Lit(y)) => x == y, (N::Str(x, _), N::Str(y, _)) => x == y,
+            (N::Idx(x, _), N::Idx(y, _)) => same(&x.0, &y.0) && same(&x.1, &y.1),
+            (N::Bin(o, x, _), N::Bin(q, y, _)) => o == q && matches!(o, Op::Add | Op::Sub | Op::Mul) && same(&x.0, &y.0) && same(&x.1, &y.1),
+            _ => false,
+        }
+    }
+    let PBody::Code(c) = &p.body else { return None };
+    match &c.body.k { N::Bin(op @ (Op::Lt | Op::Gt), b, _) if c.params.plain == Some(2) && same(&b.0, &b.1) => Some(*op == Op::Gt), _ => None }
 }
 
 pub fn pair(a: Value, b: Option<Value>) -> Value { match b { Some(b) => Value::arr(vec![a, b]), None => a } }

@@ -17,7 +17,7 @@ pub struct Call { pub recv: Option<Node>, pub name: Id, pub args: Vec<Node>, pub
 pub enum Op { Add, Sub, Mul, Div, Mod, Lt, Gt, Le, Ge, Eq, Ne }
 
 pub enum N {
-    Nil, True, False, SelfV, Lit(Value), Str(Rc<str>), DStr(Vec<Node>), DSym(Vec<Node>),
+    Nil, True, False, SelfV, Lit(Value), Str(Rc<str>, Value), DStr(Vec<Node>), DSym(Vec<Node>),
     Regex(Vec<Node>, String, RefCell<Option<Value>>),
     Array(Vec<Node>), Hash(Vec<(Node, Node)>), DSplat(Box<Node>), Splat(Box<Node>), Kwargs(Vec<(Node, Node)>),
     Range(Option<Box<Node>>, Option<Box<Node>>, bool),
@@ -27,7 +27,7 @@ pub enum N {
     Call(Box<Call>), Bin(Op, Box<(Node, Node)>, Site), Idx(Box<(Node, Node)>, Site),
     Super(Option<Vec<Node>>, BlockArg), Yield(Vec<Node>),
     And(Box<(Node, Node)>), Or(Box<(Node, Node)>), Not(Box<Node>), Defined(Box<Node>),
-    If(Box<(Node, Node, Node)>), While { cond: Box<Node>, body: Box<Node>, neg: bool, post: bool },
+    If(Box<(Node, Node, Node)>), While { cond: Box<Node>, body: Box<Node>, neg: bool, post: bool, fast: std::cell::OnceCell<Option<crate::intloop::IntLoop>> },
     Case(Option<Box<Node>>, Vec<(Vec<Node>, Node)>, Box<Node>),
     Seq(Vec<Node>), MAsgn(Vec<Node>, Box<Node>), MLhs(Vec<Node>), Placeholder,
     AttrAsgn(Box<(Node, Node)>, Id, bool), IdxAsgn(Box<(Node, Vec<Node>, Node)>),

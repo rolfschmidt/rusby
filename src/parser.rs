@@ -82,7 +82,7 @@ impl Parser {
                 let neg = self.kw("until"); self.adv();
                 let c = self.expr_stmt()?;
                 let post = matches!(e.k, N::Begin { .. });
-                e = mk(N::While { cond: Box::new(c), body: Box::new(e), neg, post });
+                e = mk(N::While { cond: Box::new(c), body: Box::new(e), neg, post, fast: Default::default() });
             } else if self.acck("rescue") {
                 let r = self.expr_stmt()?;
                 e = mk(N::Begin { body: Box::new(e), rescues: vec![(vec![], None, r)], els: None, ens: None });
@@ -471,7 +471,7 @@ impl Parser {
         for p in ps {
             let line = self.line();
             match p {
-                Part::S(s) => v.push(Node { line, k: N::Str(s.into()) }),
+                Part::S(s) => v.push(Node { line, k: str_node(&s) }),
                 Part::Code(t) => {
                     let (ot, op) = (std::mem::replace(&mut self.toks, t), std::mem::replace(&mut self.p, 0));
                     let nd = std::mem::replace(&mut self.no_do, false);
@@ -497,12 +497,12 @@ impl Parser {
             T::Str(ps) => {
                 let mut v = self.dstr(ps)?;
                 while let T::Str(ps) = self.t().clone() { self.adv(); v.extend(self.dstr(ps)?); }
-                if v.len() == 1 && matches!(v[0].k, N::Str(_)) { Ok(v.pop().unwrap()) } else { mk(N::DStr(v)) }
+                if v.len() == 1 && matches!(v[0].k, N::Str(..)) { Ok(v.pop().unwrap()) } else { mk(N::DStr(v)) }
             }
             T::XSym(s) => mk(N::Lit(Value::Sym(intern(&s)))),
             T::DSym(ps) => { let v = self.dstr(ps)?; mk(N::DSym(v)) }
             T::Regex(ps, f) => { let v = self.dstr(ps)?; mk(N::Regex(v, f, RefCell::new(None))) }
-            T::Words(w, sy) => mk(N::Array(w.into_iter().map(|w| Node { line, k: if sy { N::Lit(Value::Sym(intern(&w))) } else { N::Str(w.into()) } }).collect())),
+            T::Words(w, sy) => mk(N::Array(w.into_iter().map(|w| Node { line, k: if sy { N::Lit(Value::Sym(intern(&w))) } else { str_node(&w) } }).collect())),
             T::IVar(s) => mk(N::IVar(intern(&s))),
             T::CVar(s) => mk(N::CVar(intern(&s))),
             T::GVar(s) => mk(N::GVar(intern(&s))),
@@ -642,7 +642,7 @@ impl Parser {
                 self.loops.push(true);
                 let b = self.stmts(&["end"])?; self.expk("end")?;
                 self.loops.pop();
-                mk(N::While { cond: Box::new(c), body: Box::new(b), neg: k == "until", post: false })
+                mk(N::While { cond: Box::new(c), body: Box::new(b), neg: k == "until", post: false, fast: Default::default() })
             }
             "case" => {
                 let subj = if self.is(&T::NL) { None } else { Some(Box::new(self.expr_stmt()?)) };
@@ -731,6 +731,7 @@ impl Parser {
     }
 }
 
+fn str_node(s: &str) -> N { N::Str(s.into(), Value::frozen(s)) }
 fn call(recv: Option<Node>, name: Id, args: Vec<Node>, blk: BlockArg, parens: bool) -> N {
     let simple = args.iter().all(|a| !matches!(a.k, N::Splat(_) | N::Kwargs(_)));
     N::Call(Box::new(Call { recv, name, args, simple, blk, safe: false, parens, site: Site::default() }))

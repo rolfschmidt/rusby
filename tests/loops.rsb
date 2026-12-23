@@ -1,0 +1,81 @@
+# Integer loops run as compact code. Runs unchanged in Ruby, the output has to be identical.
+def collatz(n)
+  steps = 0
+  while n != 1
+    if n % 2 == 0
+      n /= 2
+    else
+      n = n * 3 + 1
+    end
+    steps += 1
+  end
+  steps
+end
+
+def flow(limit)
+  i = 0
+  sum = 0
+  while true
+    i += 1
+    next if i % 3 == 0 || i == 7
+    break if i > limit && !(sum < 50)
+    j = 0
+    while j < 3 do j += 1; next if j == 2; sum += j end
+    sum -= 1 unless i > 5 and sum > 20
+  end
+  [i, j, sum]
+end
+
+def signs
+  out = []
+  [[-7, 2], [7, -2], [-7, -2], [6, -3]].each do |a, b|
+    n = 0
+    while n < 1
+      q = a / b
+      m = a % b
+      n += 1
+    end
+    out << [q, m]
+  end
+  out
+end
+
+def outer
+  total = 0
+  3.times do |i|
+    x = 0
+    until x >= 4 do x += 1; total += x * i end
+  end
+  total
+end
+
+def mixed
+  x = 1
+  y = 0.5
+  while x < 5
+    y = y * 2
+    x += 1
+  end
+  y
+end
+
+def zero
+  n = 3
+  while n > -1
+    n -= 1
+    x = 10 / n
+  end
+  x
+rescue ZeroDivisionError => e
+  [e.message, n]
+end
+
+puts collatz(27), collatz(1), flow(10).inspect, flow(0).inspect, signs.inspect, outer, mixed, zero.inspect
+i = 0
+i += 1 while i < 10
+puts i
+heap = [Heap.new { |a, b| a[0] + a[1] < b[0] + b[1] }, Heap.new { |a, b| a['c'] > b['c'] }, Heap.new { |a, b| a[0] < b[1] }, Heap.new { |a, b| a.size < b.size }]
+[[3, 1], [0, 2], [5, 0], [1, 0], [2.5, 1]].each { |v| heap[0] << v }
+[4, 9, 1].each { |v| heap[1] << { 'c' => v } }
+%w[ccc a bb].each { |v| heap[3] << v }
+puts 5.times.map { heap[0].pop }.inspect, 3.times.map { heap[1].pop['c'] }.inspect, 3.times.map { heap[3].pop }.inspect, heap[0].size

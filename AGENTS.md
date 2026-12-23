@@ -35,10 +35,17 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | `src/builtins.rs` | Core methods, one function per type |
 | `src/prelude.rsb` | Core methods written in rusby, taken from `helper.rb` |
 | `src/value.rs` | Values, symbols, ordered hash |
-| `src/regex.rs`, `src/z3.rs`, `src/parallel.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, Z3, forked workers, puzzle input, RSpec converter, small-object allocator |
+| `src/regex.rs`, `src/z3.rs`, `src/parallel.rs`, `src/intloop.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, Z3, forked workers, integer loops, puzzle input, RSpec converter, small-object allocator |
 | `build.rs` | Turns every `s::name` in the sources into a symbol number. `_q` means `?`, `_x` means `!`, `op_add` means `+` |
 
-It walks the syntax tree directly. Bytecode or a JIT come only if measurements ask for it.
+It walks the syntax tree directly, with a few shortcuts that never change a result:
+
+- `while` loops that only calculate with integer variables run as register code (`src/intloop.rs`).
+- A `Heap` whose block looks like `f(a) < f(b)` calculates `f` once per entry.
+- String keys and vector keys are frozen, so they can be shared and strings remember their hash.
+- `exec` runs statements whose value nobody needs.
+
+Measure with `perf` before adding another one.
 
 ## Checks
 
@@ -48,6 +55,7 @@ target/release/rusby tests/rusby.rsb     # every line has to be ok
 target/release/rusby tests/parallel.rsb  # every line has to be ok
 target/release/rusby tests/z3.rsb        # every line has to be ok, needs libz3-4
 target/release/rusby tests/core.rsb      # output has to match Ruby with helper.rb
+target/release/rusby tests/loops.rsb     # output has to match Ruby with helper.rb
 ```
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`.
