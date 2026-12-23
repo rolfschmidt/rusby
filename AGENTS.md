@@ -26,7 +26,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Helper files | `helper.rsb` one level above the script is loaded first, then the one next to it. `require` prefers `.rb` over `.rsb` and never runs the tests of the other file |
 | JIT | Own code generator for x86-64, no crate. It must never change a result |
 | Dependencies | No crates |
-| Build | `setup.sh` builds twice if `llvm-profdata` is there: the first version counts what the scripts in `tests` use, above all `tests/train.rsb`, the second one is built for that. No puzzle solutions and no puzzle input for the training. `FAST=1 ./setup.sh` or a plain `cargo build --release` for a quick look |
+| Build | `setup.sh` installs `llvm` and builds twice: the first version counts what the scripts in `tests` use, above all `tests/train.rsb`, the second one is built for that. No puzzle solutions and no puzzle input for the training. `FAST=1 ./setup.sh` or a plain `cargo build --release` for a quick look |
 | Documentation | Every helper has an entry with example and return value in the reference of the README. `rusby doc NAME` searches it, a test checks the examples. Benchmark, contributing and license stay at the end of the README |
 | Errors | Show the source line with a mark. A missing `end` names the open block, uncaught errors show the call chain, unknown names get a suggestion |
 | License | MIT. Contributions are unlikely to be accepted, nothing that makes the language slower in general |

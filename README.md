@@ -30,8 +30,8 @@ cd rusby
 ```
 
 The script asks before it installs missing Debian packages, builds rusby for the CPU of the machine and puts it
-into `~/.local/bin`. With the Debian package `llvm` it builds twice, the second time for what the first version used most.
-That takes two minutes longer and makes rusby about a quarter faster. To update later:
+into `~/.local/bin`. It builds twice, the second time for what the first version used most.
+That makes rusby about a quarter faster and takes about two minutes, `FAST=1 ./setup.sh` leaves it out. To update later:
 
 ```bash
 rusby update
