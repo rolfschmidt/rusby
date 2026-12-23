@@ -58,7 +58,7 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - `exec` runs statements whose value nobody needs.
 - Frequent core methods with at most one argument have a short way in `src/hot.rs`. It only looks at receiver and argument, so no reference counts change. Everything else goes through `src/builtins.rs`.
 - Expressions of integers, attributes and list entries are calculated in one go (`calc` in `src/interp.rs`). It has no side effects, so it can give up at any point.
-- A hash or set whose keys are vectors close to each other finds them by position (`Area` in `src/value.rs`), without hashing.
+- A hash or set whose keys are vectors or integers close to each other finds them by position (`Area` in `src/value.rs`), without hashing.
 - A copied hash or set shares its content until one of the two changes (`OMap`).
 - `map[y][x]` and `list[i] += n` work on the entry in place (`nested`, `op_entry`).
 - Methods that only calculate (`Code::pure`), such as `manhattan` or `overlaps?`, are done by `calc` without a call. If something else than an
@@ -170,6 +170,8 @@ Measured before methods became a part of the machine code.
 | Expressions with integers in registers (`quick`), vectors added without a detour | 2022/23 1.3 times, 2022/15 and 2019/16 1.1 times as fast |
 | Texts put together without a `String` in between, long ones compared at a few places first | 2015/10 1.9 times, 2017/06 1.7 times as fast |
 | `case` with every kind of pattern in machine code, `Math.sqrt` and MD5 without looking for the class by name | 2025/08 1.4 times, 2017/16 1.1 times as fast |
+| `text.chars[i]` without the list of all characters | 2018/02 6.7 times as fast |
+| Integer keys of a hash by position, attributes that hold objects and variables of a class in machine code | 2017/25 and 2018/09 1.3 times as fast |
 | Reference counters and `==` of objects in machine code | 1.3 times as fast in a loop that compares objects |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
 | `BigInt::parse` with 18 digits at once | 2019/11 from 30 s to 3 s |
@@ -215,7 +217,7 @@ Found while comparing, none of them matters for a solution so far:
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt`, `keys.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

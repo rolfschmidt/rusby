@@ -198,7 +198,7 @@ impl Interp {
         if let Obj(o) = r {
             if b.2.key.get() != (self.key_of(r), self.ver.get()) { self.find_site(r, name, &b.2); }
             let s = match &*b.2.m.borrow() { Some(m) => if let MBody::Set(s) = &m.body { Some(*s) } else { None }, None => if o.class.has_field(b.3) { Some(b.3) } else { None } };
-            if let Some(s) = s { o.set(s, v); return Ok(()); }
+            if let Some(s) = s { b.2.field.set((s.0, o.put(s, v) as u32)); return Ok(()); }
         }
         self.send(r, name, &[v], None).map(|_| ())
     }

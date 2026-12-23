@@ -91,7 +91,9 @@ pub struct ObjT { pub class: Rc<ClassT>, pub iv: RefCell<Vec<(Id, Value)>> }
 impl ObjT {
     pub const IV: usize = std::mem::offset_of!(ObjT, iv); pub const CLASS: usize = std::mem::offset_of!(ObjT, class);
     pub fn get(&self, n: Id) -> Value { self.iv.borrow().iter().find(|x| x.0 == n).map_or(Nil, |x| x.1.clone()) }
-    pub fn set(&self, n: Id, v: Value) { let mut b = self.iv.borrow_mut(); if let Some(x) = b.iter_mut().find(|x| x.0 == n) { x.1 = v; } else { b.push((n, v)); } }
+    pub fn set(&self, n: Id, v: Value) { self.put(n, v); }
+    /// Returns the place of the attribute.
+    #[inline] pub fn put(&self, n: Id, v: Value) -> usize { let mut b = self.iv.borrow_mut(); if let Some(i) = b.iter().position(|x| x.0 == n) { let old = std::mem::replace(&mut b[i].1, v); drop(b); old.discard(); i } else { b.push((n, v)); b.len() - 1 } }
 }
 
 pub enum MBody { Code(Rc<Code>), Get(Id), Set(Id), Core(Id), Proc(Rc<ProcT>) }
@@ -110,7 +112,7 @@ pub struct ClassT {
     pub plain: Cell<usize>,
 }
 impl ClassT {
-    pub const ID: usize = std::mem::offset_of!(ClassT, id); pub const PLAIN: usize = std::mem::offset_of!(ClassT, plain);
+    pub const ID: usize = std::mem::offset_of!(ClassT, id); pub const PLAIN: usize = std::mem::offset_of!(ClassT, plain); pub const IV: usize = std::mem::offset_of!(ClassT, iv);
     pub fn is_a(&self, id: u32) -> bool { self.id == id || self.incs.borrow().iter().any(|i| i.is_a(id)) || self.sup.as_ref().map_or(false, |s| s.is_a(id)) }
     pub fn has_field(&self, n: Id) -> bool { self.fields.borrow().as_ref().map_or(false, |f| f.contains(&n)) || self.sup.as_ref().map_or(false, |s| s.has_field(n)) }
     pub fn is_struct(&self) -> bool { let r = self.fields.borrow().is_some() || self.sup.as_ref().map_or(false, |s| s.is_struct()); self.plain.set(!r as usize); r }
@@ -190,20 +192,28 @@ impl OMap {
 #[derive(Default)]
 pub struct Table { pub e: Vec<Option<(Value, Value)>>, tab: Vec<(u32, u32)>, live: usize, head: usize, /// entry and place in `tab` of the last hit, a script often asks for the same key again
     last: Cell<(u32, u32)>, /// the last search ended at the entry after the one before, so the next one probably does too
-    next: Cell<bool>, /// used instead of `tab` if all keys are vectors close to each other
+    next: Cell<bool>, /// used instead of `tab` if all keys are vectors or all are integers close to each other
     area: Option<Box<Area>> }
-/// Position + 1 in `Table::e` for every point of a rectangle, 0 for none.
+/// Position + 1 in `Table::e` for every point of a rectangle, 0 for none. For integers a rectangle with a single line.
 #[derive(Clone)]
-struct Area { x: i64, y: i64, w: i64, h: i64, at: Vec<u32> }
+struct Area { x: i64, y: i64, w: i64, h: i64, ints: bool, at: Vec<u32> }
 impl Area {
-    #[inline(always)] fn cell(&self, k: &Value) -> Option<usize> { let Vec2(v) = k else { return None }; let (Num::I(x), Num::I(y)) = (v.x.get(), v.y.get()) else { return None }; let (x, y) = (x.wrapping_sub(self.x), y.wrapping_sub(self.y)); if (x as u64) < self.w as u64 && (y as u64) < self.h as u64 { Some((y * self.w + x) as usize) } else { None } }
+    #[inline(always)] fn cell(&self, k: &Value) -> Option<usize> {
+        if self.ints { let Int(i) = k else { return None }; let x = i.wrapping_sub(self.x); return if (x as u64) < self.w as u64 { Some(x as usize) } else { None }; }
+        let Vec2(v) = k else { return None }; let (Num::I(x), Num::I(y)) = (v.x.get(), v.y.get()) else { return None }; let (x, y) = (x.wrapping_sub(self.x), y.wrapping_sub(self.y)); if (x as u64) < self.w as u64 && (y as u64) < self.h as u64 { Some((y * self.w + x) as usize) } else { None } }
     /// Covers all keys and `more`, with some space around. None if a key is something else or most of it would stay empty.
     fn new(e: &[Option<(Value, Value)>], more: &Value) -> Option<Box<Area>> {
         let int = |k: &Value| if let Vec2(v) = k { if let (Num::I(x), Num::I(y)) = (v.x.get(), v.y.get()) { return Some((x, y)); } None } else { None };
+        if let Int(m) = more {
+            let (mut a, mut b) = (*m, *m); for (k, _) in e.iter().flatten() { let Int(i) = k else { return None }; a = a.min(*i); b = b.max(*i); }
+            let w = b.checked_sub(a)?.checked_add(1)?; if w > e.len() as i64 * 4 + 64 { return None; } let p = w / 2 + 8; let mut r = Area { x: a.checked_sub(p)?, y: 0, w: w + 2 * p, h: 1, ints: true, at: vec![0; (w + 2 * p) as usize] };
+            for (i, x) in e.iter().enumerate() { if let Some((k, _)) = x { let c = r.cell(k)?; r.at[c] = i as u32 + 1; } }
+            return Some(Box::new(r));
+        }
         let (x, y) = int(more)?; let (mut a, mut b, mut c, mut d) = (x, y, x, y);
         for (k, _) in e.iter().flatten() { let (x, y) = int(k)?; a = a.min(x); b = b.min(y); c = c.max(x); d = d.max(y); }
         let (w, h) = (c.checked_sub(a)?.checked_add(1)?, d.checked_sub(b)?.checked_add(1)?); if w > 1 << 20 || h > 1 << 20 || w * h > e.len() as i64 * 8 + 64 { return None; }
-        let (p, q) = (w / 4 + 1, h / 4 + 1); let (w, h) = (w + 2 * p, h + 2 * q); let mut r = Area { x: a.checked_sub(p)?, y: b.checked_sub(q)?, w, h, at: vec![0; (w * h) as usize] };
+        let (p, q) = (w / 4 + 1, h / 4 + 1); let (w, h) = (w + 2 * p, h + 2 * q); let mut r = Area { x: a.checked_sub(p)?, y: b.checked_sub(q)?, w, h, ints: false, at: vec![0; (w * h) as usize] };
         for (i, x) in e.iter().enumerate() { if let Some((k, _)) = x { let c = r.cell(k)?; r.at[c] = i as u32 + 1; } }
         Some(Box::new(r))
     }
@@ -214,7 +224,7 @@ impl Table {
     #[inline(always)] pub fn len(&self) -> usize { self.live }
     /// Position in `e`, and in the table if there is one.
     #[inline] fn find(&self, k: &Value) -> Option<(usize, usize)> {
-        if let Some(a) = &self.area { return match a.cell(k) { Some(c) => { let i = a.at[c]; if i == 0 { None } else { Some((i as usize - 1, c)) } } /* a float vector may equal an integer one */ None if matches!(k, Vec2(v) if !matches!((v.x.get(), v.y.get()), (Num::I(_), Num::I(_)))) => self.e.iter().position(|x| matches!(x, Some(x) if same_key(&x.0, k))).map(|i| (i, 0)), None => None }; }
+        if let Some(a) = &self.area { return match a.cell(k) { Some(c) => { let i = a.at[c]; if i == 0 { None } else { Some((i as usize - 1, c)) } } /* a float may equal an integer, also in a vector */ None if matches!(k, Float(_) | Dec(_)) || matches!(k, Vec2(v) if !matches!((v.x.get(), v.y.get()), (Num::I(_), Num::I(_)))) => self.e.iter().position(|x| matches!(x, Some(x) if same_key(&x.0, k))).map(|i| (i, 0)), None => None }; }
         if self.tab.is_empty() { return self.e.iter().position(|x| matches!(x, Some(x) if same_key(&x.0, k))).map(|i| (i, 0)); }
         let (i, p) = self.last.get(); if let Some(Some(x)) = self.e.get(i as usize) { if same_key(&x.0, k) && self.tab.get(p as usize).map_or(false, |t| t.1 == i + 1) { return Some((i as usize, p as usize)); } }
         let h = hash_of(k); let m = self.tab.len() - 1; let mut p = h as usize & m;

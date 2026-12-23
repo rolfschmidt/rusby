@@ -1,0 +1,59 @@
+# compared with Ruby: integer keys, attributes that hold objects, variables of classes, single characters
+h = {}
+(-30..30).each { |i| h[i] = i * 2 }
+[100, 1000, -5000, 2**40, 2**64, 2**62, -2**62].each { |k| h[k] = :far }
+p h.size, h[0], h[-30], h[31], h[100], h[2**64], h[2**62], h.key?(5), h.key?(-31), h['1'], h[nil], h[:a]
+h.delete(3); h.delete(-30); h[3] = 'new'
+p h.keys.first(3), h.keys.last(2), h[3], h.size, h.select { |k, v| v == :far }.keys
+m = Hash.new(0)
+2000.times { |i| m[i * 7 % 500 - 250] += i; m[i % 3 == 0 ? 'x' : i % 50] += 1 }
+p m.size, m['x'], m[-250], m[249], m.values.sum, m.first, m.min_by { |k, v| v }
+s = Set.new
+800.times { |i| s << i * i % 97; s.delete(i % 13) if i % 5 == 0 }
+p s.size, s.include?(1), s.include?(96), s.to_a.first(8), s.sum
+w = {}
+50.times { |i| w[i] = i }
+c = w.clone; c[3] = 'c'; c[1000] = 1; w.delete(4)
+p w.size, c.size, w[3], c[3], c[4], w[4], w.reject { |k, v| k > 5 }, w.shift, w.shift, w.size, w[0], w[2]
+w[Vector.new(1, 1)] = 'v'; w['a'] = 'a'; w[[1]] = 'l'
+p w[Vector.new(1, 1)], w['a'], w[[1]], w[10], w.size
+cache = {}
+fibs = ->(n) { n < 2 ? n : cache[n] ||= fibs.call(n - 1) + fibs.call(n - 2) }
+p fibs.call(90), cache.size, { 1 => 2, 2 => 3 } == { 2 => 3, 1 => 2 }, (0..40).to_h { |i| [i, i] } == (0..40).to_a.reverse.to_h { |i| [i, i] }
+class Link
+  attr_accessor :val, :nxt, :prv
+  def initialize(v); @val = v; @nxt = self; @prv = self; end
+  def add(v); n = Link.new(v); n.prv = self; n.nxt = @nxt; @nxt.prv = n; @nxt = n; n; end
+  def cut; @prv.nxt = @nxt; @nxt.prv = @prv; r = @nxt; @nxt = nil; @prv = nil; r; end
+  def swap(o); @val, o.val = o.val, @val; self.val += 'x' if val.is_a?(String); self; end
+end
+class Loud < Link; def val=(v); @val = "#{v}!"; end; end
+a = Link.new(0)
+1500.times { |i| a = i % 5 == 4 ? a.prv.cut : a.add(i); a = a.nxt if i % 3 == 0 }
+l = [a.val]; b = a.nxt
+while b != a do l << b.val; b = b.nxt end
+p l.size, l.first(5), l.sum
+x, y, z = Link.new('a'), Link.new([1]), Loud.new('l')
+r = nil
+400.times { |i| q = i.even? ? y : z; x.swap(q); q.val = [i]; r = [x.val, y.val, z.val]; x.val = 'a' if i % 9 == 0 }
+p r.map { |v| v.to_s.size }, r
+class Store
+  @all = {}
+  @n = 0
+  class << self; attr_accessor :n; end
+  def self.add(k) = (@all[k] ||= []) << (@n += 1)
+  def self.last = @last
+  def self.run(k); @last = @all[k]; @tmp = k; @tmp += 1; @late ||= [k]; @late = @late + [k] if k > 4; [@n, @last.size, @tmp, @late.size, @none]; end
+end
+class Store2 < Store; @all = {}; @n = 100; end
+800.times { |i| Store.add(i % 6); Store2.add(i % 4); r = [Store.run(i % 6), Store2.run(i % 4)] if i > 10 }
+p r, Store.n, Store2.n, Store.last.size, Store2.last.last
+t = 'héllo wörld'
+u = 'plain text'
+400.times { |i| r = [t.chars[1], t.chars[-1], t.chars[i % 14], u.chars[i % 12], u.chars[-3], u.chars[-20], t.chars[1..3], u.chars[2, 2], [1, 2].join.chars[0]] }
+p r
+v = u.chars[0]; v << 'x'
+p v, u, (nil.chars[0] rescue $!.class), (u.chars['a'] rescue $!.class)
+class String; def chars = ['mine']; end
+400.times { r = u.chars[0] }
+p r

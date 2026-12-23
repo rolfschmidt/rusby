@@ -147,6 +147,15 @@ extern "C" fn h_index(it: &Interp, n: &Node, l: &Value, k: &Value) -> Two {
     } }
     it.mark(n); let l = l.clone(); two(it.index(&l, k.clone(), site))
 }
+/// `text.chars[i]`
+extern "C" fn h_char(it: &Interp, n: &Node, l: &Value, k: &Value) -> Two {
+    let N::Idx(b, site) = &n.k else { unreachable!() }; let N::Call(c) = &b.0.k else { unreachable!() };
+    if let (Str(t), Int(i), false) = (l, k, it.redef.get()) { if it.core_only(l, c.name, &c.site) {
+        let x = t.s.borrow(); if t.is_ascii() { let i = if *i < 0 { *i + x.len() as i64 } else { *i }; return two(Ok(if i < 0 || i >= x.len() as i64 { Nil } else { Value::ascii(&x[i as usize..i as usize + 1]) })); }
+        let i = if *i < 0 { *i + x.chars().count() as i64 } else { *i }; return two(Ok(if i < 0 { Nil } else { x.chars().nth(i as usize).map_or(Nil, |c| Value::str(c.encode_utf8(&mut [0; 4]))) }));
+    } }
+    it.mark(n); let l = l.clone(); two(it.send(&l, c.name, &[], None).and_then(|x| it.index(&x, k.clone(), site)))
+}
 extern "C" fn h_put(it: &Interp, n: &Node, l: &Value, k: *mut Value, t: u64, p: u64) -> Two { let (k, v) = unsafe { (k.read(), val(t, p)) }; it.mark(n); let l = l.clone(); two(it.put(&l, k, v).map(|_| Nil)) }
 extern "C" fn h_hot(it: &Interp, n: &Node, env: &Rc<Env>, fr: &Rc<Frame>, l: &Value, a: Option<&Value>) -> Two { let N::Call(c) = &n.k else { unreachable!() }; let r = it.hot_vals(c, n.line, env, fr, l, a); if r.is_err() { it.mark_err(n, &r); } two(r) }
 /// A method call, receiver and arguments are ready.
@@ -421,6 +430,11 @@ impl Jit {
                 self.expr(&b.1); self.count(); let k = self.push(); self.iset(s); self.live -= 1; self.a.load(RAX, RSP, slot(k)); self.a.load(RDX, RSP, slot(k) + 8); self.a.bind(end);
             }
             N::OpAsgn(b, op) if op_of(*op).is_some() && matches!(b.0.k, N::LAsgn(..)) => { let N::LAsgn(d, i, _) = b.0.k else { unreachable!() }; self.bin(n, Some((d, i))); self.count(); self.set(d, i, true); }
+            // `text.chars[i]` without the list of all characters
+            N::Idx(b, _) if matches!(&b.0.k, N::Call(c) if c.name.0 == s::chars && c.recv.is_some() && c.args.is_empty() && !c.safe && matches!(c.blk, BlockArg::None)) => {
+                let N::Call(c) = &b.0.k else { unreachable!() }; self.native += 1; let l = self.arg(c.recv.as_ref().unwrap(), pure_(&b.1)); let k = self.arg(&b.1, true); self.addr(R9, &l); self.a.mov(R8, R9); self.addr(RCX, &k); self.a.mov(RDX, R8);
+                self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_char, (&Interp, &Node, &Value, &Value))); self.release(&[k, l]); self.check();
+            }
             N::Idx(b, _) => {
                 self.native += 1; let l = self.arg(&b.0, pure_(&b.1)); let k = self.arg(&b.1, true);
                 self.addr(RDX, &l); self.a.mov(R9, RDX); self.addr(RCX, &k); self.a.mov(RDX, R9);
@@ -641,27 +655,47 @@ impl Jit {
         self.a.bind(long); self.a.mov(R8, RAX); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_put, (&Interp, &Node, &Value, *mut Value, u64, u64))); self.a.bind(end);
     }
     /// Loads an attribute of the object whose pointer is in rdi, into rax and rdx.
-    fn field(&mut self, s: u32, pos: u32, long: L) {
-        let y = self.y; self.a.cmp_mem(RDI, y.iv_len, pos as i32); self.a.jcc(JBE, long); self.a.load(RCX, RDI, y.iv_ptr); let o = pos as i32 * y.size;
-        self.a.cmp_mem32(RCX, o + std::mem::offset_of!((Id, Value), 0) as i32, s); self.a.jcc(JNE, long); self.a.load(RAX, RCX, o + y.val); self.a.load(RDX, RCX, o + y.val + 8); self.count();
+    fn field(&mut self, s: u32, pos: u32, long: L) { self.field_of(0, s, pos, long); }
+    /// `more`: how much further the attributes are than in an object, for a class.
+    fn field_of(&mut self, more: i32, s: u32, pos: u32, long: L) { let o = self.entry_of(more, s, pos, long); self.a.load(RAX, RCX, o); self.a.load(RDX, RCX, o + 8); self.count(); }
+    /// The list of attributes goes to rcx, the place of the value in it is returned.
+    fn entry_of(&mut self, more: i32, s: u32, pos: u32, long: L) -> i32 {
+        let y = self.y; self.a.cmp_mem(RDI, y.iv_len + more, pos as i32); self.a.jcc(JBE, long); self.a.load(RCX, RDI, y.iv_ptr + more); let o = pos as i32 * y.size;
+        self.a.cmp_mem32(RCX, o + std::mem::offset_of!((Id, Value), 0) as i32, s); self.a.jcc(JNE, long); o + y.val
     }
+    /// Stores rax and rdx there. An old value is given back, if it was the last reference to something the long way does it.
+    fn field_put(&mut self, more: i32, s: u32, pos: u32, long: L) {
+        let o = self.entry_of(more, s, pos, long); let put = self.a.label(); self.a.cmp_mem(RCX, o, PLAIN); self.a.jcc(JBE, put); self.a.load(RSI, RCX, o + 8); self.a.cmp_mem(RSI, 0, 1); self.a.jcc(JBE, long); self.a.rm(0xff, 1, RSI, 0);
+        self.a.bind(put); self.a.store(RCX, o, RAX); self.a.store(RCX, o + 8, RDX);
+    }
+    /// The class whose own method this code belongs to: its pointer and the place of one of its attributes.
+    fn class_field(&self, s: Id) -> Option<(usize, u32)> { let (p, _) = self.owner?; let c = unsafe { &*((p + 16) as *const ClassT) }; let i = c.iv.borrow().iter().position(|x| x.0 == s)?; Some((p, i as u32)) }
+    /// Loads the pointer of `self` into rdi, if it still is that class.
+    fn own_class(&mut self, p: usize, long: L) -> i32 { self.a.load(RSI, R13, 0); self.a.load(RDI, RSI, 16 + Frame::SELF + 8); self.a.imm(RCX, p as i64); self.a.rr(&[0x39], RCX, RDI); self.a.jcc(JNE, long); ClassT::IV as i32 - ObjT::IV as i32 }
     fn ivar(&mut self, s: Id) {
         self.native += 1; let (long, end) = (self.a.label(), self.a.label());
         if let Some(p) = self.me.as_ref().and_then(|o| o.iv.borrow().iter().position(|x| x.0 == s)) {
             self.a.load(RSI, R13, 0); self.a.cmp_mem(RSI, 16 + Frame::SELF, self.y.obj); self.a.jcc(JNE, long); self.a.load(RDI, RSI, 16 + Frame::SELF + 8); self.field(s.0, p as u32, long); self.a.jmp(end);
-        }
+        } else if let Some((c, p)) = self.class_field(s) { let more = self.own_class(c, long); self.field_of(more, s.0, p, long); self.a.jmp(end); }
         self.a.bind(long); self.a.mov(RDI, RBX); self.a.mov(RSI, R13); self.a.imm(RDX, s.0 as i64); self.a.call(f!(h_ivar, (&Interp, &Rc<Frame>, u64))); self.a.bind(end);
     }
     /// Gives rax and rdx to an attribute of `l`.
-    fn attr_put(&mut self, n: &Node, l: Arg) { self.a.mov(RCX, RAX); self.a.mov(R8, RDX); self.addr(RDX, &l); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_attr_set, (&Interp, &Node, &Value, u64, u64))); self.release(&[l]); self.check(); }
+    fn attr_put(&mut self, n: &Node, l: Arg) {
+        let N::AttrAsgn(b, ..) = &(if let N::OpAsgn(b, _) = &n.k { &b.0 } else { n }).k else { unreachable!() }; let (long, end) = (self.a.label(), self.a.label()); let y = self.y;
+        let ((class, ver), (s, pos)) = (b.2.key.get(), b.2.field.get());
+        if s != 0 && ver == unsafe { &*self.it }.ver.get() {
+            // a plain attribute, as it was seen here before
+            self.a.mov(R9, RDX); self.addr(R8, &l); self.a.mov(RDX, R9); self.a.cmp_mem32(RBX, Interp::VER as i32, ver); self.a.jcc(JNE, long); self.a.cmp_mem(R8, 0, y.obj); self.a.jcc(JNE, long); self.a.load(RDI, R8, 8);
+            self.a.load(RCX, RDI, y.class); self.a.cmp_mem32(RCX, y.id, class); self.a.jcc(JNE, long); self.field_put(0, s, pos, long); self.nil(); self.a.jmp(end);
+        }
+        self.a.bind(long); self.a.mov(RCX, RAX); self.a.mov(R8, RDX); self.addr(RDX, &l); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_attr_set, (&Interp, &Node, &Value, u64, u64))); self.a.bind(end); self.release(&[l]); self.check();
+    }
     /// Gives rax and rdx to an instance variable.
     fn iset(&mut self, s: Id) {
         let (long, end) = (self.a.label(), self.a.label()); let y = self.y;
         if let Some(p) = self.me.as_ref().and_then(|o| o.iv.borrow().iter().position(|x| x.0 == s)) {
-            // it is there already and its old value needs no care
-            let o = p as i32 * y.size; self.a.load(RSI, R13, 0); self.a.cmp_mem(RSI, 16 + Frame::SELF, y.obj); self.a.jcc(JNE, long); self.a.load(RDI, RSI, 16 + Frame::SELF + 8); self.a.cmp_mem(RDI, y.iv_len, p as i32); self.a.jcc(JBE, long); self.a.load(RCX, RDI, y.iv_ptr);
-            self.a.cmp_mem32(RCX, o + std::mem::offset_of!((Id, Value), 0) as i32, s.0); self.a.jcc(JNE, long); self.a.cmp_mem(RCX, o + y.val, PLAIN); self.a.jcc(JA, long); self.a.store(RCX, o + y.val, RAX); self.a.store(RCX, o + y.val + 8, RDX); self.a.jmp(end);
-        }
+            self.a.load(RSI, R13, 0); self.a.cmp_mem(RSI, 16 + Frame::SELF, y.obj); self.a.jcc(JNE, long); self.a.load(RDI, RSI, 16 + Frame::SELF + 8); self.field_put(0, s.0, p as u32, long); self.a.jmp(end);
+        } else if let Some((c, p)) = self.class_field(s) { let more = self.own_class(c, long); self.field_put(more, s.0, p, long); self.a.jmp(end); }
         self.a.bind(long); self.iset_long(s); self.a.bind(end);
     }
     fn iset_long(&mut self, s: Id) { self.a.mov(RCX, RAX); self.a.mov(R8, RDX); self.a.mov(RDI, RBX); self.a.mov(RSI, R13); self.a.imm(RDX, s.0 as i64); self.a.call(f!(h_iset, (&Interp, &Rc<Frame>, u64, u64, u64))); self.check(); }
