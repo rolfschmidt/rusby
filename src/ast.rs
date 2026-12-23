@@ -14,7 +14,8 @@ pub struct Site { pub key: Cell<(u32, u32)>, /// no script method, the core has 
 
 pub enum BlockArg { None, Code(Rc<Code>), Pass(Box<Node>) }
 
-pub struct Call { pub recv: Option<Node>, pub name: Id, pub args: Vec<Node>, pub simple: bool, pub blk: BlockArg, pub safe: bool, pub parens: bool, pub kwfast: bool, pub hot: bool, pub site: Site }
+pub struct Call { pub recv: Option<Node>, pub name: Id, pub args: Vec<Node>, pub simple: bool, pub blk: BlockArg, pub safe: bool, pub parens: bool, pub kwfast: bool, pub hot: bool, pub site: Site, /// method, places of the arguments and keywords left to their defaults, see `Interp::kw_plan`
+    pub kw: RefCell<Option<Box<(Rc<Method>, Vec<u16>, Vec<usize>)>>> }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Op { Add, Sub, Mul, Div, Mod, Lt, Gt, Le, Ge, Eq, Ne, Shl, Shr, And, Or, Xor }

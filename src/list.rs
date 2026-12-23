@@ -7,6 +7,7 @@ pub struct List { v: Vec<Value>, head: usize }
 
 impl List {
     pub const VEC: usize = std::mem::offset_of!(List, v); pub const HEAD: usize = std::mem::offset_of!(List, head);
+    pub fn to_vec(&self) -> Vec<Value> { crate::value::copy(self) }
     /// The plain `Vec`, for everything that is not worth an own method.
     fn vec(&mut self) -> &mut Vec<Value> { if self.head > 0 { self.v.drain(..self.head); self.head = 0; } &mut self.v }
     pub fn shift(&mut self) -> Option<Value> {
@@ -30,6 +31,8 @@ impl List {
     pub fn drain(&mut self, r: impl RangeBounds<usize>) -> std::vec::Drain<'_, Value> { self.vec().drain(r) }
     pub fn splice(&mut self, r: impl RangeBounds<usize>, x: Vec<Value>) { self.vec().splice(r, x); }
 }
+/// Numbers need no look at every single entry.
+impl Drop for List { fn drop(&mut self) { if crate::value::all_plain(&self.v) { unsafe { self.v.set_len(0) } } } }
 impl Deref for List { type Target = [Value]; #[inline(always)] fn deref(&self) -> &[Value] { debug_assert!(self.head <= self.v.len()); unsafe { self.v.get_unchecked(self.head..) } } }
 impl DerefMut for List { #[inline(always)] fn deref_mut(&mut self) -> &mut [Value] { &mut self.v[self.head..] } }
 impl From<Vec<Value>> for List { fn from(v: Vec<Value>) -> List { List { v, head: 0 } } }

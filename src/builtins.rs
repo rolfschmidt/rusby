@@ -40,7 +40,7 @@ fn push_int(o: &mut String, i: i64) {
     if i < 0 { p -= 1; b[p] = b'-'; }
     o.push_str(unsafe { std::str::from_utf8_unchecked(&b[p..]) });
 }
-fn radix(n: i64, b: i64) -> String {
+pub fn radix(n: i64, b: i64) -> String {
     if n == 0 { return "0".into(); }
     let (mut m, b, mut o, mut p) = (n.unsigned_abs(), b as u64, [0u8; 65], 65);
     if b == 2 {
@@ -120,6 +120,7 @@ impl Interp {
             Arr(a) => a.borrow().to_vec(), Nil => vec![], Set(h) => h.m.borrow().iter().map(|x| x.0.clone()).collect(), Vec2(p) => vec![p.x.get().v(), p.y.get().v()],
             Hash(h) => h.m.borrow().iter().map(|(a, b)| Value::arr(vec![a.clone(), b.clone()])).collect(),
             Range(r) if matches!(r.1, Nil) => return self.err("RangeError", "cannot convert endless range to an array"),
+            Range(r) if matches!((&r.0, &r.1), (Int(a), Int(b)) if a < b) => { let (Int(a), Int(b)) = (&r.0, &r.1) else { unreachable!() }; (*a..if r.2 { *b } else { *b + 1 }).map(Int).collect() }
             Range(_) | Enum(_) => { let mut o = vec![]; self.iter(v, &mut |a, b| { o.push(pair(a, b)); Ok(true) })?; o }
             Obj(o) if o.class.struct_fields().is_some() => o.class.struct_fields().unwrap().iter().map(|f| o.get(*f)).collect(),
             Obj(_) if self.find(v, Sym2(s::to_a)).is_some() => { let a = self.send(v, Sym2(s::to_a), &[], None)?; return self.to_vec(&a); }
@@ -589,7 +590,7 @@ impl Interp {
             s::unshift | s::prepend => { let mut q = l.borrow_mut(); for (i, x) in a.iter().enumerate() { q.insert(i, x.clone()); } drop(q); r.clone() }
             s::insert => { let i = self.int(a.get(0))?; let mut q = l.borrow_mut(); let i = if i < 0 { i + q.len() as i64 + 1 } else { i } as usize; while q.len() < i { q.push(Nil); } for (j, x) in a[1..].iter().enumerate() { q.insert(i + j, x.clone()); } drop(q); r.clone() }
             s::concat => { for x in a { let x = self.to_vec(x)?; l.borrow_mut().extend(x); } r.clone() } s::clear => { l.borrow_mut().clear(); r.clone() } s::replace => { set_(self.to_vec(&a[0])?); r.clone() }
-            s::op_idx | s::slice => { let q = l.borrow(); let c = q.len() as i64; match (&a[0], a.get(1)) { (Int(i), None) => { let i = if *i < 0 { *i + c } else { *i }; if i < 0 { Nil } else { q.get(i as usize).cloned().unwrap_or(Nil) } } (Int(i), Some(w)) => { let i = if *i < 0 { *i + c } else { *i }; let w = self.int(Some(w))?; if i < 0 || i > c || w < 0 { Nil } else { Value::arr(q[i as usize..(i + w).min(c) as usize].to_vec()) } } (Range(z), _) => match self.span(z, c)? { Some((i, w)) => Value::arr(q[i as usize..(i + w) as usize].to_vec()), None => Nil }, (Float(i), _) => q.get(*i as usize).cloned().unwrap_or(Nil), (x, _) => return self.err("TypeError", format!("no implicit conversion of {} into Integer", self.inspect(x)?)) } }
+            s::op_idx | s::slice => { let q = l.borrow(); let c = q.len() as i64; match (&a[0], a.get(1)) { (Int(i), None) => { let i = if *i < 0 { *i + c } else { *i }; if i < 0 { Nil } else { q.get(i as usize).cloned().unwrap_or(Nil) } } (Int(i), Some(w)) => { let i = if *i < 0 { *i + c } else { *i }; let w = self.int(Some(w))?; if i < 0 || i > c || w < 0 { Nil } else { Value::arr(copy(&q[i as usize..(i + w).min(c) as usize])) } } (Range(z), _) => match self.span(z, c)? { Some((i, w)) => Value::arr(copy(&q[i as usize..(i + w) as usize])), None => Nil }, (Float(i), _) => q.get(*i as usize).cloned().unwrap_or(Nil), (x, _) => return self.err("TypeError", format!("no implicit conversion of {} into Integer", self.inspect(x)?)) } }
             s::op_idxset => { let v = a.last().unwrap().clone(); let mut q = l.borrow_mut(); let c = q.len() as i64; match (&a[0], a.len()) { (Range(z), _) => { let (i, w) = match self.span(z, c)? { Some(x) => x, None => return self.err("RangeError", "out of range") }; let v = self.to_vec(&v)?; q.splice(i as usize..(i + w) as usize, v); } (i, 3) => { let i = self.int(Some(i))?; let i = if i < 0 { i + c } else { i } as usize; let w = self.int(a.get(1))? as usize; let e = (i + w).min(q.len()); let v = self.to_vec(&v)?; while q.len() < i { q.push(Nil); } q.splice(i..e.max(i), v); } (i, _) => { let i = self.int(Some(i))?; let i = if i < 0 { i + c } else { i }; if i < 0 { return self.err("IndexError", "index too small for array"); } let i = i as usize; while q.len() <= i { q.push(Nil); } q[i] = v; } } a.last().unwrap().clone() }
             s::dig => { let x = self.send(r, Sym2(s::op_idx), &a[..1], None)?; if a.len() == 1 || matches!(x, Nil) { x } else { self.send(&x, n, &a[1..], None)? } }
             s::fetch => { let i = self.int(a.get(0))?; let c = l.borrow().len() as i64; let j = if i < 0 { i + c } else { i }; if j >= 0 && j < c { let x = l.borrow()[j as usize].clone(); x } else if let Some(d) = a.get(1) { d.clone() } else if let Some(b) = b { self.call1(b, Int(i))? } else { return self.err("IndexError", format!("index {i} outside of array bounds")) } }
@@ -603,7 +604,7 @@ impl Interp {
             s::include_q | s::member_q => { let q = &a[0]; if let Obj(_) = q { return Ok(None); } Bool(l.borrow().iter().any(|x| x == q)) }
             s::index | s::find_index if !a.is_empty() => l.borrow().iter().position(|x| x == &a[0]).map_or(Nil, |i| Int(i as i64)), s::rindex => { let q = l.borrow().to_vec(); let mut o = Nil; for (i, x) in q.iter().enumerate().rev() { if match b { Some(b) => self.call1(b, x.clone())?.truthy(), None => x == &a[0] } { o = Int(i as i64); break; } } o }
             s::join => { let sp = match a.get(0) { Some(Nil) | None => String::new(), x => self.strg(x)? }; let q = l.borrow().to_vec(); let mut o = String::new(); for (i, x) in q.iter().enumerate() { if i > 0 { o += &sp; } if let Arr(_) = x { let y = self.send(x, n, a, None)?; self.to_s_into(&y, &mut o)?; } else { self.to_s_into(x, &mut o)?; } } Value::string(o) }
-            s::reverse => Value::arr(l.borrow().iter().rev().cloned().collect()), s::reverse_x => { l.borrow_mut().reverse(); r.clone() } s::rotate => { let mut v = l.borrow().to_vec(); if !v.is_empty() { let c = if a.is_empty() { 1 } else { self.int(a.get(0))? }; let c = c.rem_euclid(v.len() as i64) as usize; v.rotate_left(c); } Value::arr(v) } s::rotate_x => { let v = self.array(r, l, Sym2(s::rotate), a, b)?.unwrap(); set_(self.to_vec(&v)?); r.clone() }
+            s::reverse => { let mut v = l.borrow().to_vec(); v.reverse(); Value::arr(v) } s::reverse_x => { l.borrow_mut().reverse(); r.clone() } s::rotate => { let mut v = l.borrow().to_vec(); if !v.is_empty() { let c = if a.is_empty() { 1 } else { self.int(a.get(0))? }; let c = c.rem_euclid(v.len() as i64) as usize; v.rotate_left(c); } Value::arr(v) } s::rotate_x => { let v = self.array(r, l, Sym2(s::rotate), a, b)?.unwrap(); set_(self.to_vec(&v)?); r.clone() }
             s::flatten => { fn f(l: &[Value], d: i64, o: &mut Vec<Value>) { for x in l { match x { Arr(y) if d != 0 => f(&y.borrow(), d - 1, o), y => o.push(y.clone()) } } } let mut o = vec![]; f(&l.borrow(), if a.is_empty() { -1 } else { self.int(a.get(0))? }, &mut o); Value::arr(o) }
             s::compact => Value::arr(l.borrow().iter().filter(|x| !matches!(x, Nil)).cloned().collect()), s::compact_blank => { let mut o = vec![]; for x in l.borrow().iter() { if !self.blank(x)? { o.push(x.clone()); } } Value::arr(o) }
             s::delete => { let c = l.borrow().len(); l.borrow_mut().retain(|x| x != &a[0]); if l.borrow().len() == c { Nil } else { a[0].clone() } } s::delete_at => { let i = self.int(a.get(0))?; let mut q = l.borrow_mut(); let i = if i < 0 { i + q.len() as i64 } else { i }; if i >= 0 && (i as usize) < q.len() { q.remove(i as usize) } else { Nil } }
@@ -895,9 +896,9 @@ impl Interp {
             s::print => { for x in a { self.write(&self.to_s(x)?); } Nil } s::p | s::pp => { for x in a { self.write(&(self.inspect(x)? + "\n")); } match a.len() { 0 => Nil, 1 => a[0].clone(), _ => Value::arr(a.to_vec()) } }
             s::raise => { let e = match a.get(0) { None => self.exc("RuntimeError", "unhandled exception".into()), Some(Class(_)) => { let e = self.send(&a[0], Sym2(s::new), &a[1..], None)?; if let Obj(o) = &e { o.set(intern("line"), Int(self.line.get() as i64)); } e } Some(Obj(o)) if o.class.is_a(k::EXC as u32) => a[0].clone(), Some(x) => self.exc("RuntimeError", self.to_s(x)?) }; return Err(Box::new(Ctrl::Raise(e))); }
             s::loop_ => {
-                let b = self.need(b)?; let mut at = if b.lambda { i64::MAX } else if let PBody::Code(c) = &b.body { self.hand_over(c, n, false) } else { i64::MAX };
+                let b = self.need(b)?; let mut at = if b.lambda { i64::MAX } else if let PBody::Code(c) = &b.body { self.hand_over(c, n, crate::jit::STEP) } else { i64::MAX };
                 loop {
-                    let r = if at <= 0 { at = i64::MAX; let PBody::Code(c) = &b.body else { unreachable!() }; match self.rest(b, c, n, false, &Nil, [0; 3]) { Some(r) => r.map(|_| ()), None => self.run_block(b, &[]) } } else { at -= 1; self.run_block(b, &[]) };
+                    let r = if at <= 0 { at = i64::MAX; let PBody::Code(c) = &b.body else { unreachable!() }; match self.rest(b, c, n, crate::jit::STEP, &Nil, [0; 3]) { Some(r) => r.map(|_| ()), None => self.run_block(b, &[]) } } else { at -= 1; self.run_block(b, &[]) };
                     match r { Err(e) if e.is_stop() => break, x => { x?; } }
                 } Nil
             }

@@ -84,6 +84,33 @@ Two things keep the processor from waiting, do not undo them:
 
 Measure with `perf` before adding another one.
 
+## Adding a feature
+
+Everything works without the points below, but only with them a new feature is as fast as the rest:
+
+- **Core method with at most one argument**: if it runs no script code, add it to `is_hot` and `hot0` or `hot1` (`src/hot.rs`). Return `None` for everything
+  unusual, then the general way in `src/builtins.rs` does it. Only look at receiver and argument, do not clone them.
+- **Iterator with a block**: add it to `each_fast` (`src/interp.rs`) and to `can_inline` and `iterate` (`src/jit.rs`), the same name in all three. Then its block
+  becomes a part of the machine code and a long run is handed over in the middle.
+- **New node in the syntax tree**: the JIT leaves it to the interpreter (`other`) on its own. If it is used inside of loops, give it an arm in `expr` or `stmt`
+  that evaluates its parts as machine code and passes the finished values to a small `h_...` function. The parts are what costs time, not the call.
+- **Something that is looked up by name** (method, attribute, class): use a `Site` and compare class and version. Never look it up again for every call.
+- **Lists**: copy with `List::to_vec` or `copy`, never entry by entry. `all_plain`, `quick_sum` and `Value::position` work on several entries at once.
+  Known length: `Vec::with_capacity`.
+- **Texts**: compare with `same_text`, search with `src/find.rs`. Call `touch` after every change. Use `Value::ascii` if the text is known to be plain ASCII.
+- **Values**: pass `&Value` and hand over with `std::mem::take`, a clone costs a reference count twice. `discard` instead of dropping. Return `Raw` from inner
+  functions that are not inlined.
+- **No name as text in hot code**: `Id::str` looks into a table. Compare with `s::name`.
+- **Machine code**: registers do not survive a call. Values that wait belong into slots (`push`), otherwise an error in between loses them. A shortcut has to check
+  kind and version and must be able to fall back to the call.
+
+For every such change:
+
+- Write cases that try to break the shortcut (other classes at the same place, a method that is defined again, integers that get too big, floats, `nil`, `break`,
+  `next`, `redo` and errors inside of a block, a list that changes while it is walked through) and let Ruby print the expected output. They run with
+  `RUSBY_JIT=0`, `1` and without it.
+- Compare the old and the new binary in cycles, for a small loop and for some days. What is not faster goes out again.
+
 ## Speed notes
 
 Where to go on. Keep this section up to date after every round: add what helped, remove what is solved. In the long run every
@@ -126,6 +153,10 @@ Measured before methods became a part of the machine code.
 | The kind of an object is known in the JIT from the start | 2023/22 part 1 from 38 s to 15 s, together with a short way for `==`. Attributes had taken the long way if the first machine code belonged to a class method |
 | Copied hashes share their content | 2023/23 part 1 from 18 s to 0.4 s, together with counting `keys` without a list |
 | Small methods calculated in place | 2022/15 from 24 s to 17 s |
+| More iterators, blocks like `\|a, b\|`, hashes and sets as a part of the machine code | 2022/20 2.8 times, 2022/23 1.7 times as fast |
+| Attributes, keywords, `part2?` and new objects without the interpreter | 2023/14 1.5 times, 2018/09 1.3 times, 2022/19 1.2 times as fast |
+| Lists copied, searched, added up and dropped as a whole | sums 2 to 5 times as fast. The compiler does not find that way, so it is written with AVX2 (`wide` in `src/value.rs`) |
+| Pieces of texts and `to_s(2)` without the general way | 2017/15 1.4 times as fast |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
 | `BigInt::parse` with 18 digits at once | 2019/11 from 30 s to 3 s |
 | Blocks of iterators inside of the machine code | a round of `each` from 11 ns to 2 ns, days only about 5 % because the time is spent elsewhere |
@@ -135,8 +166,7 @@ Measured before methods became a part of the machine code.
 ### Ideas
 
 - Calls without `h_direct`: arguments straight into the variables of the callee, then a jump into its machine code.
-- `sum`, `select`, `find` and iterators over a hash as a part of the code, like `each` and `map`.
-- Keyword arguments in `call_ready`, their slots are known when the code is translated.
+- Methods with a block as a part of the caller, and calls with a block without a new `ProcT`.
 - Remember the kind of a variable while translating, so integers are not checked again at every step.
 - Fewer reference counts: a value that only moves from one variable to another does not need any.
 - Strings of a few bytes directly inside of the value, without an allocation.
@@ -156,7 +186,7 @@ Measured before methods became a part of the machine code.
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

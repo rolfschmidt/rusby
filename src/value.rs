@@ -98,6 +98,9 @@ pub struct ClassT {
     pub methods: RefCell<FxMap<Id, Rc<Method>>>, pub smethods: RefCell<FxMap<Id, Rc<Method>>>,
     pub incs: RefCell<Vec<Rc<ClassT>>>, pub exts: RefCell<Vec<Rc<ClassT>>>, pub consts: RefCell<FxMap<Id, Value>>,
     pub iv: RefCell<Vec<(Id, Value)>>, pub cv: RefCell<FxMap<Id, Value>>, pub fields: RefCell<Option<Rc<Vec<Id>>>>, pub kw_init: Cell<bool>,
+    /// `initialize` and the state of all methods for which it was looked up, if `new` does nothing else but call it
+    pub init: RefCell<(u32, Option<Rc<Method>>)>, /// number of attributes of the last new object
+    pub width: Cell<usize>,
 }
 impl ClassT {
     pub const ID: usize = std::mem::offset_of!(ClassT, id);
@@ -199,7 +202,7 @@ impl Area {
     }
 }
 const FEW: usize = 8;
-fn hash_of(k: &Value) -> u32 { let mut f = Fx::default(); k.hash(&mut f); let h = f.finish(); (h ^ (h >> 32)) as u32 }
+fn hash_of(k: &Value) -> u32 { let mut f = Fx::default(); match k { Int(i) => f.write_i64(*i), Vec2(v) => if let (Num::I(x), Num::I(y)) = (v.x.get(), v.y.get()) { f.write_i64(x); f.write_i64(y) } else { k.hash(&mut f) }, _ => k.hash(&mut f) } let h = f.finish(); (h ^ (h >> 32)) as u32 }
 impl Table {
     #[inline(always)] pub fn len(&self) -> usize { self.live }
     /// Position in `e`, and in the table if there is one.
@@ -281,9 +284,71 @@ impl Table {
     fn compact(&mut self) { self.e.retain(|x| x.is_some()); self.head = 0; self.tab.clear(); self.area = None; if self.e.len() > FEW { self.index(); } }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &(Value, Value)> { self.e.iter().flatten() }
 }
+#[inline(always)] fn same_vec(a: &Vec2T, b: &Vec2T) -> bool { if let (Num::I(ax), Num::I(ay), Num::I(bx), Num::I(by)) = (a.x.get(), a.y.get(), b.x.get(), b.y.get()) { ax == bx && ay == by } else { a.x.get().v() == b.x.get().v() && a.y.get().v() == b.y.get().v() } }
+#[inline(always)] fn same_str(a: &Rc<StrT>, b: &Rc<StrT>) -> bool { Rc::ptr_eq(a, b) || same_text(a.s.borrow().as_bytes(), b.s.borrow().as_bytes()) }
+/// Compares short texts right here instead of calling the C library.
+#[inline(always)] pub fn same_text(a: &[u8], b: &[u8]) -> bool {
+    let n = a.len(); if n != b.len() { return false; } let (p, q) = (a.as_ptr(), b.as_ptr());
+    unsafe { match n {
+        0 => true, 1..=3 => *p == *q && *p.add(n - 1) == *q.add(n - 1) && *p.add(n / 2) == *q.add(n / 2),
+        4..=7 => (p as *const u32).read_unaligned() == (q as *const u32).read_unaligned() && (p.add(n - 4) as *const u32).read_unaligned() == (q.add(n - 4) as *const u32).read_unaligned(),
+        8..=16 => (p as *const u64).read_unaligned() == (q as *const u64).read_unaligned() && (p.add(n - 8) as *const u64).read_unaligned() == (q.add(n - 8) as *const u64).read_unaligned(),
+        _ => a == b,
+    } }
+}
+/// The entries as plain words, kind and content by turns.
+#[inline(always)] pub fn words(l: &[Value]) -> &[u64] { unsafe { std::slice::from_raw_parts(l.as_ptr() as *const u64, l.len() * 2) } }
+/// Work on lists of plain values, two entries per register. Kind and content are treated alike, because sorting them out takes
+/// longer than the work itself. The compiler does not find that way on its own.
+#[cfg(target_feature = "avx2")] mod wide {
+    use std::arch::x86_64::*;
+    #[inline(always)] pub fn both(kind: i64, content: i64) -> __m256i { unsafe { _mm256_set_epi64x(content, kind, content, kind) } }
+    #[inline(always)] unsafe fn or4(a: __m256i, b: __m256i, c: __m256i, d: __m256i) -> __m256i { _mm256_or_si256(_mm256_or_si256(a, b), _mm256_or_si256(c, d)) }
+    #[inline(always)] unsafe fn load(p: *const u64, i: usize) -> __m256i { _mm256_loadu_si256(p.add(i) as *const __m256i) }
+    /// Is there a kind above 4? 3 more and only those reach the higher bits.
+    pub fn counted(w: &[u64]) -> bool {
+        unsafe { let (p, n, more, kind) = (w.as_ptr(), w.len(), both(3, 0), both(!7, 0)); let mut i = 0;
+            while i + 16 <= n { let f = |j| _mm256_add_epi64(load(p, i + j), more); if _mm256_testz_si256(or4(f(0), f(4), f(8), f(12)), kind) == 0 { return true; } i += 16; }
+            while i < n { if w[i] > 4 { return true; } i += 2; } false }
+    }
+    /// Sum of integers. None if something else is in between or if it might not fit.
+    pub fn sum(w: &[u64], int: u64) -> Option<i64> {
+        const SMALL: i64 = 1 << 45;
+        unsafe { let (p, n, more, z) = (w.as_ptr(), w.len(), both((int as i64).wrapping_neg(), SMALL), _mm256_setzero_si256()); let (mut s, mut bad) = ([z; 4], z); let mut i = 0;
+            while i + 16 <= n { let x = [load(p, i), load(p, i + 4), load(p, i + 8), load(p, i + 12)]; for j in 0..4 { s[j] = _mm256_add_epi64(s[j], x[j]); } let f = |j: usize| _mm256_add_epi64(x[j], more); bad = _mm256_or_si256(bad, or4(f(0), f(1), f(2), f(3))); i += 16; }
+            while i + 4 <= n { let x = load(p, i); s[0] = _mm256_add_epi64(s[0], x); bad = _mm256_or_si256(bad, _mm256_add_epi64(x, more)); i += 4; }
+            let s = _mm256_add_epi64(_mm256_add_epi64(s[0], s[1]), _mm256_add_epi64(s[2], s[3])); let (mut r, mut q) = ([0u64; 4], [0u64; 4]); _mm256_storeu_si256(r.as_mut_ptr() as *mut _, s); _mm256_storeu_si256(q.as_mut_ptr() as *mut _, bad);
+            let (mut t, mut kinds, mut big) = (r[1].wrapping_add(r[3]), q[0] | q[2], q[1] | q[3]); if i < n { t = t.wrapping_add(w[i + 1]); kinds |= w[i] ^ int; big |= w[i + 1].wrapping_add(SMALL as u64); }
+            if kinds == 0 && big < SMALL as u64 * 2 { Some(t as i64) } else { None } }
+    }
+    /// First eight entries, counted from 0, that hold this integer or something else than integers. The entries behind the last
+    /// eight come back as they are.
+    pub fn eight(w: &[u64], int: u64, x: i64) -> (usize, bool) {
+        unsafe { let (p, n, want) = (w.as_ptr(), w.len(), both(int as i64, x)); let mut i = 0;
+            while i + 16 <= n { let f = |j| _mm256_cmpeq_epi64(load(p, i + j), want); let (a, b, c, d) = (f(0), f(4), f(8), f(12));
+                let kinds = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_and_si256(_mm256_and_si256(a, b), _mm256_and_si256(c, d)))); let hits = _mm256_movemask_pd(_mm256_castsi256_pd(or4(a, b, c, d)));
+                if kinds & 5 != 5 || hits & 10 != 0 { return (i / 2, true); } i += 16; }
+            (i / 2, false) }
+    }
+}
+#[cfg(not(target_feature = "avx2"))] mod wide {
+    pub fn counted(w: &[u64]) -> bool { w.iter().step_by(2).any(|k| *k > 4) }
+    pub fn sum(w: &[u64], int: u64) -> Option<i64> { let mut t = 0i64; for x in w.chunks_exact(2) { if x[0] != int { return None; } t = t.checked_add(x[1] as i64)?; } Some(t) }
+    pub fn eight(_: &[u64], _: u64, _: i64) -> (usize, bool) { (0, false) }
+}
+#[inline(always)] fn kind_of(v: &Value) -> u64 { unsafe { *(v as *const Value as *const u64) } }
+/// No entry has a reference counter.
+#[inline] pub fn all_plain(l: &[Value]) -> bool { !wide::counted(words(l)) }
+/// Sum of a list of integers, None if something else is in between or the result is too big for this way.
+#[inline] pub fn quick_sum(l: &[Value]) -> Option<i64> { if l.len() > 1 << 16 { None } else { wide::sum(words(l), kind_of(&Int(0))) } }
+/// Copy of a list, plain values as a whole.
+pub fn copy(l: &[Value]) -> Vec<Value> {
+    let mut v: Vec<Value> = Vec::with_capacity(l.len());
+    unsafe { std::ptr::copy_nonoverlapping(l.as_ptr(), v.as_mut_ptr(), l.len()); if !all_plain(l) { for x in l { if !x.plain() { *x.count() += 1; } } } v.set_len(l.len()); } v
+}
 /// Keys are equal like in `eql?`, the common kinds first.
 #[inline(always)] fn same_key(a: &Value, b: &Value) -> bool {
-    match (a, b) { (Int(x), Int(y)) => x == y, (Sym(x), Sym(y)) => x == y, (Str(x), Str(y)) => Rc::ptr_eq(x, y) || x.s.borrow().as_bytes() == y.s.borrow().as_bytes(), (Int(_), Sym(_) | Str(_) | Vec2(_)) | (Sym(_) | Str(_) | Vec2(_), Int(_)) => false, _ => a == b }
+    match (a, b) { (Int(x), Int(y)) => x == y, (Sym(x), Sym(y)) => x == y, (Str(x), Str(y)) => same_str(x, y), (Vec2(x), Vec2(y)) => same_vec(x, y), (Int(_), Sym(_) | Str(_) | Vec2(_)) | (Sym(_) | Str(_) | Vec2(_), Int(_)) => false, _ => a == b }
 }
 impl Clone for Table {
     fn clone(&self) -> Self {
@@ -332,17 +397,11 @@ impl Value {
     pub fn position(l: &[Value], a: &Value) -> Option<usize> {
         if let Int(n) = a {
             let one = |x: &Value| match x { Int(y) => y == n, Float(_) => x == a, _ => false };
-            if l.len() < 24 { return l.iter().position(one); }
-            // eight at a time, as long as all of them are integers: a value is its kind and its content, one word each
-            let w = unsafe { std::slice::from_raw_parts(l.as_ptr() as *const [std::mem::MaybeUninit<u64>; 2], l.len()) }; let int = unsafe { *(a as *const Value as *const u64) };
-            let mut i = 0;
-            while i + 8 <= w.len() {
-                let c = &w[i..i + 8]; let mut other = 0; for x in c { other |= unsafe { x[0].assume_init() } ^ int; }
-                let hit = if other == 0 { let mut h = false; for x in c { h |= unsafe { x[1].assume_init() } as i64 == *n; } h } else { l[i..i + 8].iter().any(one) };
-                if hit { return l[i..].iter().position(one).map(|p| p + i); } i += 8;
-            }
+            // eight at a time, as long as all of them are integers
+            let mut i = 0; loop { let (j, look) = wide::eight(&words(l)[i * 2..], kind_of(a), *n); i += j; if !look { break; } if let Some(p) = l[i..i + 8].iter().position(one) { return Some(i + p); } i += 8; }
             return l[i..].iter().position(one).map(|p| p + i);
         }
+        if let Str(t) = a { let b = t.s.borrow(); return l.iter().position(|x| matches!(x, Str(y) if Rc::ptr_eq(y, t) || same_text(y.s.borrow().as_bytes(), b.as_bytes()))); }
         l.iter().position(|x| x == a)
     }
     pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().clone() } else { String::new() } }
@@ -377,10 +436,10 @@ impl PartialEq for Value {
         match (self, o) {
             (Nil, Nil) => true, (Bool(a), Bool(b)) => a == b, (Int(a), Int(b)) => a == b, (Float(a), Float(b)) => a == b,
             (Int(a), Float(b)) | (Float(b), Int(a)) => *a as f64 == *b,
-            (Sym(a), Sym(b)) => a == b, (Str(a), Str(b)) => Rc::ptr_eq(a, b) || a.s.borrow().as_bytes() == b.s.borrow().as_bytes(),
+            (Sym(a), Sym(b)) => a == b, (Str(a), Str(b)) => same_str(a, b),
             (Arr(a), Arr(b)) => Rc::ptr_eq(a, b) || *a.borrow() == *b.borrow(),
             (Hash(a), Hash(b)) | (Set(a), Set(b)) => Rc::ptr_eq(a, b) || { let (a, b) = (a.m.borrow(), b.m.borrow()); a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).map_or(false, |w| v == w)) },
-            (Vec2(a), Vec2(b)) => if let (Num::I(ax), Num::I(ay), Num::I(bx), Num::I(by)) = (a.x.get(), a.y.get(), b.x.get(), b.y.get()) { ax == bx && ay == by } else { a.x.get().v() == b.x.get().v() && a.y.get().v() == b.y.get().v() },
+            (Vec2(a), Vec2(b)) => same_vec(a, b),
             (Range(a), Range(b)) => a.0 == b.0 && a.1 == b.1 && a.2 == b.2,
             (Proc(a), Proc(b)) => Rc::ptr_eq(a, b), (Regex(a), Regex(b)) => a.src == b.src && a.flags == b.flags,
             (Obj(a), Obj(b)) => Rc::ptr_eq(a, b) || a.class.id == b.class.id && a.class.struct_fields().map_or(false, |f| f.iter().all(|f| a.get(*f) == b.get(*f))),

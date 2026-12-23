@@ -1,0 +1,74 @@
+# compared with Ruby: iterators in machine code
+def lists(l, n)
+  r = []
+  r << l.select { |x| x > n } << l.reject { |x| x > n } << l.filter { |x| next true if x == 1; x.even? } << l.find { |x| x > n } << l.detect { |x| x > 99 } << l.find_index { |x| x == n } << l.find_index { |x| x == 99 }
+  r << l.sum { |x| x * n } << l.sum { |x| x / 2.0 } << l.sum { |x| x + 2**62 } << l.filter_map { |x| x * 2 if x != n } << [].sum { 1 } << (2..5).sum { |x| x } << (2..5).find { |x| x > 3 } << (2..5).find_index { |x| x == 4 } << (2..5).select { |x| x.odd? }
+  r << l.find { |x| break :out if x == n; false } << l.select { |x| x = 5; true } << l.map { |x| [x, n] }.select { |a, b| a == b } << l.sum { |x| next 0 if x == 2; x }
+  r
+end
+def pairs(l)
+  r = []
+  l.each { |a, b| r << a << b }
+  r << l.map { |a, b, c| [c, b, a] } << l.any? { |a, b| b == 2 } << l.all? { |a, b| a } << l.count { |a, _| a == 1 } << l.find { |a, b| b.nil? } << l.find_index { |a, b| b == 4 } << l.sum { |a, b| b || 0 } << l.select { |a, b| b } << l.none? { |a, b| b == 9 }
+  l.each_with_index { |a, i| r << [a, i] }
+  r << 3.times.map { |i, j| [i, j] }
+end
+def tables(h, s)
+  r = []
+  h.each { |k, v| r << k << v }
+  h.each { |k, v| next if v == 2; r << v; break if v == 3 }
+  r << h.map { |k, v| [v, k] } << h.sum { |k, v| v } << h.any? { |k, v| v > 2 } << h.all? { |k, v| v > 2 } << h.count { |k, v| v.odd? } << h.none? { |k, v| k == :z }
+  s.each { |x| r << x }
+  r << s.map { |x| x + 1 } << s.sum { |x| x } << s.any? { |x| x > 6 } << s.count { |x| x > 5 }
+  r
+end
+out = nil
+l = [3, 1, 2, 7]
+500.times { |i| out = lists(l, i % 5) }
+p out
+500.times { out = pairs([[1, 2], [3], [1, 4, 5], 6, [], nil, [[7, 8], 2]]) }
+p out
+500.times { out = tables({ a: 1, b: 2, c: 3, d: 4 }, Set.new([5, 6, 7])) }
+p out
+def changing(h)
+  h.each { |k, v| h.delete(k) if v.even?; h[k] = v * 10 if v == 3 }
+  h
+end
+500.times { out = changing({ a: 1, b: 2, c: 3, d: 4 }) }
+p out
+def closures2(l) = l.select { |x| y = x; -> { y += 1 }.call > 2 } + l.map { |a| -> { a } }.map(&:call)
+500.times { out = closures2([1, 2, 3]) }
+p out
+def failing(l)
+  l.sum { |x| raise ArgumentError, "bad #{x}" if x == 3; x }
+rescue ArgumentError => e
+  [e.message, (l.select { |x| x.foo } rescue 'none'), (l.sum { |x| x == 2 ? 'a' : 1 } rescue 'type')]
+end
+500.times { out = failing([1, 2, 3]) }
+p out
+# long ones that are only started once
+def long(n)
+  l = (0...n).to_a
+  h = l.to_h { |x| ["k#{x}", x] }
+  s = Set.new(l)
+  r = [l.select { |x| x % 300 == 0 }, l.reject { |x| x % 300 != 1 }, l.find { |x| x == n - 2 }, l.find_index { |x| x == n - 3 }, (5..n).find_index { |x| x == n }, l.sum { |x| x * 2 }, l.sum { |x| x == n - 1 ? 0.5 : x }, l.filter_map { |x| -x if x > n - 3 }]
+  r << l.map { |x| x + 1 }.last << (3..n).map { |x| x }.size << l.each_slice(2).to_a.count { |a, b| b == a + 1 } << l.each_slice(2).to_a.find { |a, b| b == n - 1 }
+  t = 0
+  h.each { |k, v| t += v if k.end_with?('7') }
+  r << t << h.map { |k, v| k.size + v }.sum << h.sum { |k, v| v } << h.count { |k, v| v > 500 } << h.any? { |k, v| v == n } << h.all? { |k, v| v < n } << s.sum { |x| x } << s.count { |x| x.odd? } << s.map { |x| x }.last
+  h.each { |k, v| h.delete(k) if v % 3 == 0 }
+  r << h.size
+  h.each { |k, v| return r << k if v == 800 }
+end
+p long(1000)
+# short and long texts, copies of lists, vectors
+words = ['', 'a', 'ab', 'abc', 'abcd', 'abcde', 'abcdefg', 'abcdefgh', 'abcdefghijklmnop', 'abcdefghijklmnopq', 'äö']
+p words.map { |a| words.map { |b| a.dup == b.dup ? 1 : 0 }.join }, words.map { |w| words.index(w.dup) }, words.include?('abcdefgx'), words.include?('abxdefgh'), words.include?('axc'), words.map { |w| { w => 1 }[w.dup] }
+mix = [1, 2.0, nil, 'x', :s, [1], 3] + (1..40).to_a
+p mix.dup == mix, mix.reverse.first(3), mix[3..5], mix[5, 3], mix[-3..], mix.include?(2), mix.index(3), mix.index(3.0), mix.index(40), mix.index(41), mix.index('x'), mix.index([1]), ((1..40).to_a + [5.5]).index(5.5), ((1..40).to_a + ['q', 77]).index(77)
+q = [[1], 'a', 2]
+w = q.dup; w[0] << 5; w[2] = 9
+p q, w, q.reverse, q[0..1]
+v = []
+600.times { |i| v = [Vector[i, 2], Vector.new(i, 1.5), -i, Vector[i, i] == Vector[i, i], { Vector[i, 1] => 3 }[Vector[i, 1]], 'hello world'[2..5], 'hello'[-3..], 'hello'[1...-1], 'hello'[9..], 'höllo'[1..2], i.to_s(2), (-i).to_s(16), i.to_s(2)[-4..]] }
+p v.map(&:to_s)

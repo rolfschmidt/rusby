@@ -11,7 +11,7 @@ bad=0
 for t in rusby z3 parallel; do
   if out=$($RUSBY tests/$t.rsb 2>&1); then echo "ok    $t"; else echo "FAIL  $t"; echo "$out" | tail -8; bad=1; fi
 done
-for t in core loops bigint lists search copies calls jit maps; do
+for t in core loops bigint lists search copies calls jit iterators objects maps; do
   if diff "tests/$t.txt" <($RUSBY tests/$t.rsb 2>&1) > /dev/null; then echo "ok    $t"; else echo "FAIL  $t"; diff "tests/$t.txt" <($RUSBY tests/$t.rsb 2>&1) | head -8; bad=1; fi
 done
 if out=$($RUSBY tests/reference.rsb 2>&1); then echo "ok    reference, $out"; else echo "FAIL  reference"; echo "$out"; bad=1; fi

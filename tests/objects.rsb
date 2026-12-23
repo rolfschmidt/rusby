@@ -1,0 +1,61 @@
+# compared with Ruby: attributes, keywords, new objects and blocks from machine code
+class Acc
+  attr_accessor :n, :log
+  attr_reader :half
+  def initialize(n, log = nil); @n = n; @log = log || []; end
+  def half=(v); @half = v / 2; end
+  def bump(o); o.n += 1; @n -= 1; o.half = o.n * 4; o.half += 1 if o.half; self; end
+  def turn(a); @a, @b = a, @a; @c = [a]; @c = a; [@a, @b, @c]; end
+end
+class Two
+  attr_accessor :x, :y
+  def initialize(x, y); @x = x; @y = y; end
+  def ==(o) = x == o.x
+end
+Rec = Struct.new(:a, :b) { def up = self.a += 1 }
+def kw(x, y: 2, z:) = [x, y, z]
+def kwd(a:, b: a + 1) = a * b
+def kwb(n, by:) = n.times.map { |i| yield i * by }
+def wrap(n, &b) = n == 0 ? yield(0) : wrap(n - 1, &b) + yield(n)
+def once(x) = yield(x)
+def nested_once(x) = once(x) { |y| once(y + 1) { |z| z * 2 } }
+def rec_block(n) = n < 1 ? (yield n) : rec_block(n - 1) { |v| v + n } + (yield n)
+def maybe(x) = block_given? ? yield(x) : x
+def ret_in(x); once(x) { |y| return [:early, y] if y % 2 == 0; y }; end
+a = Acc.new(1); b = Acc.new(500, [3]); r = Rec.new(1, 'q'); t = nil
+500.times { |i| a.bump(b); t = a.turn(i); r.a += 2; r.up; r.b = i; b.log = [i]; b.log += [1] }
+p a.n, b.n, b.half, t, r, b.log
+500.times { |i| a.log = i == 499 ? 'x' : [i]; a.n = i; a.n -= 1; a.n *= 2; a.n = 2.5 if i == 499 }
+p a.log, a.n
+500.times { |i| t = [kw(i, z: 1), kw(i, z: 1, y: 5), kw(i, y: [i], z: nil), kwd(a: i), kwd(b: 2, a: i), kwb(3, by: i) { |v| v + 1 }] }
+p t
+errors = Hash.new(0)
+400.times { |i| begin; i.even? ? kw(i) : kwd(c: 1); rescue ArgumentError; errors[:arg] += 1; end }
+p errors
+500.times { |i| t = [Two.new(i, 2), Two.new(i, [3]), Acc.new(i), Acc.new(i, [4])].map { |o| o.instance_variables.size }; errors[:same] += 1 if Two.new(1, i) == Two.new(1, 5) }
+p t, errors
+400.times { begin; Two.new(1); rescue ArgumentError; errors[:new] += 1; end }
+class Two; def initialize(x, y); @y = y; @x = x + 1; @z = 0; end; end
+500.times { |i| t = Two.new(i, 1) }
+p t.x, t.y, errors
+class Three < Two; def initialize(x); super(x, 9); end; end
+500.times { |i| t = Three.new(i) }
+p t.x, t.y, t.class
+500.times { |i| t = [wrap(3) { |v| v + i }, nested_once(i), rec_block(3) { |v| v * 2 }, maybe(i), maybe(i) { |q| q + 1 }, maybe(i), ret_in(i), ret_in(i + 1), once(i) { |v| break v * 3 }] }
+p t
+def counter
+  n = 0
+  up = -> { n += 1 }
+  3.times { once(1) { |x| n += x } }
+  up.call
+  n
+end
+400.times { t = counter }
+p t
+class Odd; attr_writer :v; def v = @v.to_i + 1; def go; self.v = 5; self.v += 1; @v; end; end
+400.times { t = Odd.new.go }
+p t
+nothing = nil
+p nothing&.n
+400.times { |i| begin; (i > 398 ? nil : a).n = 1; rescue NoMethodError; t = 'nil'; end }
+p t
