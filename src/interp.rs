@@ -47,6 +47,7 @@ pub fn one(l: &[Node]) -> bool { l.len() == 1 && !matches!(l[0].k, N::Splat(_) |
 
 impl Interp {
     pub const REDEF: usize = std::mem::offset_of!(Interp, redef); pub const VER: usize = std::mem::offset_of!(Interp, ver); pub const REST: usize = std::mem::offset_of!(Interp, rest);
+    pub const DEPTH: usize = std::mem::offset_of!(Interp, depth); pub const LINE: usize = std::mem::offset_of!(Interp, line); pub const EXACT: usize = std::mem::offset_of!(Interp, exact);
     pub fn new(script: PathBuf) -> Interp {
         let mut core: Vec<Rc<ClassT>> = vec![];
         for (i, (n, s)) in CORE.iter().enumerate() {
@@ -160,7 +161,7 @@ impl Interp {
             MBody::Proc(p) => self.call_self(p, r, None, a),
         }
     }
-    #[inline] fn frame(&self, m: &Rc<Method>, c: &Code, r: &Value, a: &[Value], b: Option<&Rc<ProcT>>) -> Rc<Frame> {
+    #[inline] pub fn frame(&self, m: &Rc<Method>, c: &Code, r: &Value, a: &[Value], b: Option<&Rc<ProcT>>) -> Rc<Frame> {
         Self::see(m, r);
         // the frame of a call without blocks looks the same every time, as long as the receiver is the same
         let again = c.leaf && !c.zsuper && match r { Class(_) => true, Obj(_) => true, _ => false };
@@ -174,15 +175,14 @@ impl Interp {
     /// Remembers one receiver, so machine code knows where its attributes are.
     #[inline(always)] fn see(m: &Method, r: &Value) { if let Obj(_) = r { if let Nil = &*m.seen.borrow() {} else { return; } *m.seen.borrow_mut() = r.clone(); } }
     /// Variables for a call, all nil.
-    #[inline] fn vars(m: &Method, c: &Code) -> Rc<Env> { match m.env.borrow_mut().pop() { Some(e) => e, None => Env::new(c.nslots, None) } }
+    #[inline] pub fn vars(m: &Method, c: &Code) -> Rc<Env> { match m.env.get() { 0 => Env::new(c.nslots, None), p => { let e: Rc<Env> = unsafe { from_addr(p) }; m.env.set(e.next()); e } } }
     /// Keeps them for the next call, unless a block still uses them.
     #[inline] fn keep(m: &Method, e: Rc<Env>) {
         // a block must not stay alive because of the frame that waits for the next call
         if let Some(f) = &mut *m.frame.borrow_mut() { if f.block.is_some() { if let Some(x) = Rc::get_mut(f) { x.block = None; } } }
         Self::store(m, e);
     }
-    #[inline(always)] fn store(m: &Method, e: Rc<Env>) {
-        if Rc::strong_count(&e) == 1 { e.reset(); let mut l = m.env.borrow_mut(); if l.len() < 64 { l.push(e); } } }
+    #[inline(always)] pub fn store(m: &Method, e: Rc<Env>) { if Rc::strong_count(&e) == 1 { e.reset(); e.set_next(m.env.get()); m.env.set(to_addr(e)); } }
     #[inline(always)] fn run_code(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Res { from_raw(self.run_code_raw(m, c, r, env, fr)) }
     #[inline(never)] fn run_code_raw(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Raw { to_raw(self.run_code_body(m, c, r, env, fr)) }
     #[inline(always)] fn run_code_body(&self, m: &Rc<Method>, c: &Rc<Code>, r: &Value, env: &Rc<Env>, fr: Rc<Frame>) -> Res {
@@ -192,9 +192,12 @@ impl Interp {
                 let res = if let Some(f) = c.jit[0].get(self, &c.body, crate::jit::Kind::Method, false, r) { crate::jit::res(f(self, env, &fr)) } else { self.eval(&c.body, env, &fr) };
                 if let Some(o) = p2 { self.part2.set(o); }
                 self.depth.set(self.depth.get() - 1);
-                let e = match res { Ok(v) => return Ok(v), Err(e) => e };
+                match res { Ok(v) => Ok(v), Err(e) => self.left(m, c, r, fr.id, e) }
+    }
+    /// A method ends with something else than a value: `return` or an error that remembers where it came through.
+    pub fn left(&self, m: &Method, c: &Code, r: &Value, id: u32, e: Box<Ctrl>) -> Res {
                 if let Ctrl::Raise(Obj(o)) = &*e { if c.body.line < SYSTEM { self.trace(o, Value::string(match r { Class(k) => format!("{}.{}", k.name.str(), m.name.str()), _ if m.cref.id == 0 => m.name.str().to_string(), _ => format!("{}#{}", m.cref.name.str(), m.name.str()) })); } }
-                end_return(Err(e), fr.id)
+                end_return(Err(e), id)
     }
     /// `r.name = v`, attributes and fields of a Struct without a call.
     pub fn attr_set(&self, r: &Value, b: &(Node, Node, Site, Id), name: Id, v: Value) -> Res<()> {

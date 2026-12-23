@@ -227,6 +227,13 @@ extern "C" fn h_left_loop(t: u64, p: u64, out: *mut Two) -> Two { let Err(e) = r
 extern "C" fn h_same(it: &Interp, fr: &Rc<Frame>, key: u64) -> Two { Two((it.key_of(&fr.self_) as u64 == key) as u64, 0) }
 /// A call whose method is known, the code has checked that it still is the right one.
 extern "C" fn h_direct(it: &Interp, n: &Node, m: &Rc<Method>, l: &Value, a: *mut Value) -> Two { let N::Call(c) = &n.k else { unreachable!() }; let r = it.call_known(m, n.line, l, unsafe { std::slice::from_raw_parts_mut(a, c.args.len()) }); if r.is_err() { it.mark_err(n, &r); } two(r) }
+/// Frame and variables for a call from machine code if none are waiting, and both back again. What is handed over is the address in an `Rc`.
+extern "C" fn h_frame(it: &Interp, m: &Rc<Method>, l: &Value) -> Two { let MBody::Code(c) = &m.body else { unreachable!() }; Two(to_addr(it.frame(m, c, l, &[], None)) as u64, 0) }
+extern "C" fn h_vars(m: &Rc<Method>) -> Two { let MBody::Code(c) = &m.body else { unreachable!() }; Two(to_addr(Interp::vars(m, c)) as u64, 0) }
+extern "C" fn h_frame_back(f: usize) { drop(unsafe { from_addr::<Frame>(f) }) }
+extern "C" fn h_vars_back(m: &Rc<Method>, e: usize) { Interp::store(m, unsafe { from_addr(e) }) }
+/// A method that was called by machine code did not end with a value.
+extern "C" fn h_failed(it: &Interp, n: &Node, m: &Rc<Method>, fr: &Rc<Frame>, t: u64, p: u64) -> Two { let MBody::Code(c) = &m.body else { unreachable!() }; let Err(e) = res(Two(t, p)) else { unreachable!() }; let r = it.left(m, c, &fr.self_, fr.id, e); if r.is_err() { it.mark_err(n, &r); } two(r) }
 /// `yield`, takes over the arguments.
 extern "C" fn h_yield(it: &Interp, n: &Node, fr: &Rc<Frame>, a: *mut Value) -> Two { let N::Yield(l) = &n.k else { unreachable!() }; two(it.yield_vals(n, fr, unsafe { std::slice::from_raw_parts_mut(a, l.len()) })) }
 /// A list of values that wait on the stack.
@@ -796,11 +803,49 @@ impl Jit {
             }
         }
         // the method stays as long as this code does
-        let m = Box::leak(Box::new(m)) as *const Rc<Method>;
+        let m: &'static Rc<Method> = Box::leak(Box::new(m)); let slow = self.a.label(); self.call_code(n, c, m, first, slow, end); self.a.bind(slow);
+        match &l { Some(l) => self.addr(RCX, l), None => { self.a.load(RCX, R13, 0); self.a.lea(RCX, RCX, 16 + Frame::SELF); } } let m = m as *const Rc<Method>;
         self.a.lea(R8, RSP, slot(first)); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.imm(RDX, m as i64); self.a.call(f!(h_direct, (&Interp, &Node, &Rc<Method>, &Value, *mut Value))); self.a.jmp(end);
         self.a.bind(long); self.a.lea(R8, RSP, slot(first)); self.a.mov(R9, R12); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R13);
         self.a.call(f!(h_call, (&Interp, &Node, &Rc<Frame>, Option<&Value>, *mut Value, &Rc<Env>))); self.a.bind(end);
         self.live = first; if let Some(l) = l { self.release(&[l]); } self.check();
+    }
+    /// Calls the machine code of a method without the interpreter. Receiver address in rcx, arguments in the slots from `first` on. Goes to `slow`
+    /// before anything has happened if there is no code yet, and to `end` with the result.
+    fn call_code(&mut self, n: &Node, c: &Call, m: &'static Rc<Method>, first: usize, slow: L, end: L) {
+        let MBody::Code(code) = &m.body else { return }; if m.name.0 == s::part2 || code.zsuper || code.nslots > 16 { return; } let Some(to) = &code.params.slots else { return };
+        // slots: frame, variables, result. The first two look like integers, so nobody drops them
+        let f = first + c.args.len(); let (e, q) = (f + 1, f + 2); self.max = self.max.max(q + 1); let start = code.jit[0].code.as_ptr() as i64; let list = m.env.as_ptr() as i64; let mp = m as *const Rc<Method> as i64;
+        let dword = |j: &mut Jit, op: &[u8], at: usize| { j.a.b.extend(op); j.a.i32(at as i32); };
+        dword(self, &[0x81, 0xbb], Interp::DEPTH); self.a.i32(200_000); self.a.jcc(JA, slow); // cmp dword [rbx + depth], limit
+        self.a.imm(RAX, start); self.a.load(RAX, RAX, 0); self.a.cmp_imm(RAX, 1); self.a.jcc(JBE, slow);
+        // the frame: the one of the last call if it was for the same receiver
+        let (other, have) = (self.a.label(), self.a.label());
+        if code.leaf {
+            self.a.imm(RDI, m.frame.as_ptr() as i64); self.a.load(RAX, RDI, 0); self.a.rr(&[0x85], RAX, RAX); self.a.jcc(JE, other); self.a.load(RDX, RCX, 8); self.a.rm(0x3b, RDX, RAX, 16 + Frame::SELF + 8); self.a.jcc(JNE, other);
+            self.a.cmp_mem(RAX, 16 + Frame::BLOCK, 0); self.a.jcc(JNE, other); self.a.rm(0xff, 0, RAX, 0); self.a.jmp(have);
+        }
+        self.a.bind(other); self.a.mov(RDX, RCX); self.a.mov(RDI, RBX); self.a.imm(RSI, mp); self.a.call(f!(h_frame, (&Interp, &Rc<Method>, &Value))); self.a.bind(have);
+        self.a.store(RSP, slot(f) + 8, RAX);
+        // the variables
+        let (none, ready) = (self.a.label(), self.a.label()); self.a.imm(RDI, list); self.a.load(RAX, RDI, 0); self.a.rr(&[0x85], RAX, RAX); self.a.jcc(JE, none); self.a.load(RSI, RAX, 16 + Env::PTR); self.a.load(RDX, RSI, 8); self.a.store(RDI, 0, RDX); self.a.jmp(ready);
+        self.a.bind(none); self.a.imm(RDI, mp); self.a.call(f!(h_vars, (&Rc<Method>))); self.a.load(RSI, RAX, 16 + Env::PTR); self.a.bind(ready); self.a.store(RSP, slot(e) + 8, RAX);
+        self.a.imm(RCX, 0); for (k, i) in to.iter().enumerate() { let (a, o) = (slot(first + k), *i as i32 * 16); self.a.load(RAX, RSP, a); self.a.load(RDX, RSP, a + 8); self.a.store(RSI, o, RAX); self.a.store(RSI, o + 8, RDX); self.a.store(RSP, a, RCX); }
+        if n.line < crate::errors::SYSTEM { dword(self, &[0xc7, 0x83], Interp::LINE); self.a.i32(n.line as i32); } dword(self, &[0xc6, 0x83], Interp::EXACT); self.a.b.push(0); // mov dword [rbx + line], line; mov byte [rbx + exact], 0
+        dword(self, &[0xff, 0x83], Interp::DEPTH); // inc dword [rbx + depth]
+        self.a.imm(RAX, start); self.a.load(RAX, RAX, 0); self.a.mov(RDI, RBX); self.a.lea(RSI, RSP, slot(e) + 8); self.a.lea(RDX, RSP, slot(f) + 8); self.a.b.extend([0xff, 0xd0]); // call rax
+        dword(self, &[0xff, 0x8b], Interp::DEPTH); // dec dword [rbx + depth]
+        let good = self.a.label(); self.a.cmp_imm(RAX, self.err); self.a.jcc(JNE, good); self.a.mov(R8, RAX); self.a.mov(R9, RDX); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.imm(RDX, mp); self.a.lea(RCX, RSP, slot(f) + 8);
+        self.a.call(f!(h_failed, (&Interp, &Node, &Rc<Method>, &Rc<Frame>, u64, u64))); self.a.bind(good);
+        self.a.store(RSP, slot(q), RAX); self.a.store(RSP, slot(q) + 8, RDX);
+        // the frame goes back
+        let done = self.a.label(); self.a.load(RDI, RSP, slot(f) + 8); self.less(RDI, done); self.a.call(h_frame_back as extern "C" fn(usize) as usize); self.a.bind(done);
+        // and the variables, all of them nil again, unless a block still holds them
+        let (held, done) = (self.a.label(), self.a.label()); self.a.load(RDI, RSP, slot(e) + 8); self.a.cmp_mem(RDI, 0, 1); self.a.jcc(JNE, held); self.a.load(RSI, RDI, 16 + Env::PTR); self.a.imm(RCX, 0);
+        for i in 0..code.nslots { let o = i as i32 * 16; let plain = self.a.label(); self.a.cmp_mem(RSI, o, PLAIN); self.a.jcc(JBE, plain); self.a.load(RDX, RSI, o + 8); self.a.cmp_mem(RDX, 0, 1); self.a.jcc(JBE, held); self.a.rm(0xff, 1, RDX, 0); self.a.bind(plain); self.a.store(RSI, o, RCX); }
+        self.a.imm(R8, list); self.a.load(R9, R8, 0); self.a.store(RSI, 8, R9); self.a.store(R8, 0, RDI); self.a.jmp(done);
+        self.a.bind(held); self.a.mov(RSI, RDI); self.a.imm(RDI, mp); self.a.call(h_vars_back as extern "C" fn(&Rc<Method>, usize) as usize); self.a.bind(done);
+        self.at(q); self.a.jmp(end);
     }
     /// Register and offset of a value. Uses rsi.
     fn at_place(&mut self, p: Place) -> (R, i32) { match p { Place::Slot(k) => (RSP, slot(k)), Place::Var(d, i) => self.var(d, i), Place::Me => { self.a.load(RSI, R13, 0); (RSI, 16 + Frame::SELF) } } }

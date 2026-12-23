@@ -97,8 +97,8 @@ impl ObjT {
 }
 
 pub enum MBody { Code(Rc<Code>), Get(Id), Set(Id), Core(Id), Proc(Rc<ProcT>) }
-pub struct Method { pub name: Id, pub body: MBody, pub owner: u32, pub cref: Rc<ClassT>, pub frame: RefCell<Option<Rc<Frame>>>, /// variables of finished calls, for the next ones
-    pub env: RefCell<Vec<Rc<Env>>>, /// some receiver, for the places of its attributes
+pub struct Method { pub name: Id, pub body: MBody, pub owner: u32, pub cref: Rc<ClassT>, pub frame: RefCell<Option<Rc<Frame>>>, /// variables of finished calls for the next ones: address of an `Rc<Env>` or 0, each of them knows the next one
+    pub env: Cell<usize>, /// some receiver, for the places of its attributes
     pub seen: RefCell<Value> }
 
 pub struct ClassT {
@@ -138,6 +138,9 @@ impl Env {
     #[inline(always)] pub fn get(&self, i: usize) -> Value { debug_assert!(i < self.len); unsafe { (*self.ptr.get().add(i)).clone() } }
     #[inline(always)] pub fn peek(&self, i: usize) -> Option<&Value> { debug_assert!(i < self.len); unsafe { Some(&*self.ptr.get().add(i)) } }
     #[inline(always)] pub fn set(&self, i: usize, v: Value) { debug_assert!(i < self.len); unsafe { (*self.ptr.get().add(i)).assign(v) } }
+    /// The next one in the list of `Method::env`. It lies in the content of the first variable, which is nil while nobody uses it.
+    pub fn next(&self) -> usize { unsafe { *(self.ptr.get() as *const usize).add(1) } }
+    pub fn set_next(&self, x: usize) { unsafe { *(self.ptr.get() as *mut usize).add(1) = x } }
     /// Nil again for everything from `n` on, for a block inside of machine code.
     pub fn clear_from(&self, n: usize) { self.reset_from(n); }
     /// Variables of the block `d` levels further out.
@@ -146,9 +149,12 @@ impl Env {
     #[inline] pub fn reset_from(&self, n: usize) { for i in n..self.len { self.set(i, Nil); } }
     #[inline] pub fn reset(&self) { for i in 0..self.len { self.set(i, Nil); } }
 }
+/// The address inside of an `Rc` and back, the reference goes along. By way of a pointer, because Rust does not allow to use a plain number as one.
+pub fn to_addr<T>(r: Rc<T>) -> usize { unsafe { std::mem::transmute::<Rc<T>, *const ()>(r) as usize } }
+pub unsafe fn from_addr<T>(p: usize) -> Rc<T> { std::mem::transmute::<*const (), Rc<T>>(p as *const ()) }
 impl Drop for Env { fn drop(&mut self) { if self.len <= ENV_FEW { for i in 0..self.len { unsafe { self.ptr.get().add(i).read() }.discard(); } } } }
 pub struct Frame { pub self_: Value, pub cref: Rc<ClassT>, pub block: Option<Rc<ProcT>>, pub id: u32, pub meth: Option<Rc<Method>>, pub args: Vec<Value>, pub public_def: bool }
-impl Frame { pub const SELF: i32 = std::mem::offset_of!(Frame, self_) as i32; }
+impl Frame { pub const SELF: i32 = std::mem::offset_of!(Frame, self_) as i32; pub const BLOCK: i32 = std::mem::offset_of!(Frame, block) as i32; }
 
 pub type Native = Box<dyn Fn(&Interp, &[Value]) -> Res>;
 pub enum PBody { Code(Rc<Code>), Native(Native), Sym(Id) }

@@ -1,0 +1,78 @@
+# compared with Ruby: methods called straight from machine code
+def fib(n) = n < 2 ? [n].sum : fib(n - 1) + fib(n - 2)
+def ack(m, n, log) = m == 0 ? (log << 1 if log.size < 5; n + 1) : n == 0 ? ack(m - 1, 1, log) : ack(m - 1, ack(m, n - 1, log), log)
+def walk(t, d, acc)
+  return acc if t.nil?
+  walk(t[:l], d + 1, acc)
+  acc << [t[:v], d]
+  name = "n#{t[:v]}"
+  walk(t[:r], d + 1, acc) if name.size > 1
+  acc
+end
+def tree(n) = n == 0 ? nil : { v: n, l: tree(n - 1), r: tree(n / 3) }
+def keeps(n, f)
+  x = n
+  f << -> { x += 1; [n, x] }
+  n > 0 ? keeps(n - 1, f) : f.size
+end
+def early(l, t)
+  l.each { |v| l.each { |w| return [v, w] if v * w == t } }
+  :none
+end
+def unset(a) = (b = a if a > 2; b)
+def swap(a, b) = (a, b = b, a; [a, b])
+def text(s) = s << 'x'
+r = nil
+400.times { |i| l = []; r = [fib(i % 9), ack(2, i % 3, l), l.size, walk(tree(i % 7), 0, []).last, early([1, 2, 3, i % 5], 6), unset(i % 5), unset(0), swap(i, 'a'), text(+'t'), text(+'u')] }
+p r, fib(20)
+f = []
+300.times { f.clear; keeps(4, f) }
+p f.map(&:call), f.map(&:call)
+class Animal
+  attr_reader :log
+  def initialize(n); @n = n; @log = []; end
+  def name = "a#{@n}"
+  def meet(o, k) = k == 0 ? done(o) : o.meet(self, k - 1)
+  def done(o) = (@log << o.name; [name, o.name, self.class.to_s])
+  def many(l) = l.map { |o| meet(o, 1).first + @n.to_s }
+  def fail_at(k) = k == 0 ? raise(ArgumentError, "from #{name}") : fail_at(k - 1)
+  def safe(k)
+    fail_at(k)
+  rescue ArgumentError => e
+    e.message
+  ensure
+    @log.pop
+  end
+end
+class Dog < Animal; def name = 'dog' + super; def meet(o, k) = k > 2 ? [:dog, k] : super; end
+a, b, d = Animal.new(1), Animal.new(2), Dog.new(3)
+400.times { |i| r = [a.meet(b, i % 3), b.meet(d, 1), d.meet(a, i % 5), a.many([b, d]), a.safe(3), d.safe(0), (b.fail_at(2) rescue $!.class)] }
+p r, a.log.size, b.log.size, d.log.size
+class Table
+  def self.row(x, y) = cell(x) + cell(y)
+  def self.cell(v) = (@cells ||= {})[v] ||= [v, helper(v)]
+  def self.helper(v) = v.to_s * 2
+  def self.all(n) = n.times.map { |i| row(i, i + 1).last }
+end
+class Wide < Table; def self.helper(v) = -v; end
+400.times { r = [Table.all(3), Wide.all(3), Table.row(1, 'z')] }
+p r
+def deep(n) = n == 0 ? 0 : 1 + [deep(n - 1)].first
+p deep(9000), deep(500)
+def changed(n) = [n, 1]
+def user(n) = changed(n).sum
+400.times { |i| r = user(i) }
+def changed(n) = [n, 100]
+p r, user(1)
+400.times { |i| r = user(i); eval('def changed(n) = [n, 7, n]') if i == 200 }
+p r
+def args(a, b = 5, c = b + 1) = [a, b, c]
+def count_block(l) = l.count { |x| args(x, 1, 2).sum > 4 }
+400.times { r = [args(1), args(1, 2), args(1, 2, 3), count_block([1, 2, 3])] }
+p r, (args rescue $!.class), (fib(1, 2) rescue $!.class)
+def line_error(x)
+  y = [x]
+  y.nope
+end
+400.times { |i| begin; line_error(i); rescue NoMethodError => e; r = e.class; end }
+p r
