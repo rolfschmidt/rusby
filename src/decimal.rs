@@ -10,7 +10,12 @@ const DIGITS: i64 = 100;
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Decimal { m: BigInt, e: i64 }
 
-fn ten(n: i64) -> BigInt { BigInt::from_i128(10).pow(n as u64) }
+thread_local! { static TENS: std::cell::RefCell<Vec<Rc<BigInt>>> = const { std::cell::RefCell::new(vec![]) }; }
+/// Powers of ten, the usual ones are calculated once.
+fn ten(n: i64) -> Rc<BigInt> {
+    if n > 400 { return Rc::new(BigInt::from_i128(10).pow(n as u64)); }
+    TENS.with(|t| { let mut t = t.borrow_mut(); while t.len() <= n as usize { let x = match t.last() { None => int(1), Some(l) => l.mul(&int(10)) }; t.push(Rc::new(x)); } t[n as usize].clone() })
+}
 fn int(i: i128) -> BigInt { BigInt::from_i128(i) }
 impl Decimal {
     pub fn new(m: BigInt, e: i64) -> Decimal {
@@ -27,13 +32,14 @@ impl Decimal {
         let (a, b) = n.split_once('.').unwrap_or((n, "")); Some(Decimal::new(BigInt::parse(&format!("{a}{b}"), 10)?, x - b.len() as i64))
     }
     pub fn of(v: &Value) -> Option<Decimal> { match v { Dec(d) => Some((**d).clone()), Float(f) if f.is_finite() => Decimal::parse(&format!("{f:e}")), v => big(v).map(|m| Decimal::new(m, 0)) } }
+    fn rc(v: &Value) -> Option<Rc<Decimal>> { if let Dec(d) = v { Some(d.clone()) } else { Decimal::of(v).map(Rc::new) } }
     /// Both numbers with the same exponent.
-    fn same(&self, o: &Decimal) -> (BigInt, BigInt, i64) { let e = self.e.min(o.e); (self.m.mul(&ten(self.e - e)), o.m.mul(&ten(o.e - e)), e) }
+    fn same(&self, o: &Decimal) -> (BigInt, BigInt, i64) { let e = self.e.min(o.e); let up = |d: &Decimal| if d.e == e { d.m.clone() } else { d.m.mul(&ten(d.e - e)) }; (up(self), up(o), e) }
     fn add(&self, o: &Decimal) -> Decimal { let (a, b, e) = self.same(o); Decimal::new(a.add(&b), e) }
     fn neg(&self) -> Decimal { Decimal { m: self.m.negate(), e: self.e } }
     fn mul(&self, o: &Decimal) -> Decimal { Decimal::new(self.m.mul(&o.m), self.e + o.e) }
     fn div(&self, o: &Decimal) -> Decimal { let more = (36 + (o.m.bits() as i64 - self.m.bits() as i64) * 30103 / 100_000).max(0); Decimal::new(self.m.mul(&ten(more)).divmod(&o.m).0, self.e - more - o.e) }
-    pub fn cmp(&self, o: &Decimal) -> Ordering { let (a, b, _) = self.same(o); a.cmp(&b) }
+    pub fn cmp(&self, o: &Decimal) -> Ordering { let z = int(0); let (p, q) = (self.m.cmp(&z), o.m.cmp(&z)); if p != q || p.is_eq() { return p.cmp(&q); } let (a, b, _) = self.same(o); a.cmp(&b) }
     pub fn f(&self) -> f64 { format!("{}e{}", self.m.text(10), self.e).parse().unwrap_or(f64::NAN) }
     fn floor(&self) -> BigInt { if self.e >= 0 { self.m.mul(&ten(self.e)) } else { self.m.divmod(&ten(-self.e)).0 } }
     fn round(&self, n: i64) -> Decimal { if -self.e <= n { self.clone() } else { Decimal::new(half_up(&self.m, &ten(-self.e - n)), -n) } }
@@ -53,7 +59,7 @@ impl Interp {
     pub fn dec_op(&self, n: Id, x: &Value, y: &Value) -> Res {
         // infinity and NaN only exist as floats
         for v in [x, y] { if let Float(f) = v { if !f.is_finite() { let g = |v: &Value| crate::bigint::float(v).unwrap_or(f64::NAN); return self.send(&Float(g(x)), n, &[Float(g(y))], None); } } }
-        let (Some(a), Some(b)) = (Decimal::of(x), Decimal::of(y)) else { return self.err("TypeError", format!("{} can't be coerced into BigDecimal", self.inspect(if Decimal::of(x).is_none() { x } else { y })?)) };
+        let (Some(a), Some(b)) = (Decimal::rc(x), Decimal::rc(y)) else { return self.err("TypeError", format!("{} can't be coerced into BigDecimal", self.inspect(if Decimal::of(x).is_none() { x } else { y })?)) };
         let zero = b.m == int(0);
         Ok(match n.0 {
             s::op_add => wrap(a.add(&b)), s::op_sub => wrap(a.add(&b.neg())), s::op_mul => wrap(a.mul(&b)),
@@ -61,7 +67,7 @@ impl Interp {
             s::op_mod | s::modulo | s::div | s::divmod if zero => return self.err("ZeroDivisionError", "divided by 0"), s::op_div | s::fdiv => wrap(a.div(&b)),
             s::op_mod | s::modulo | s::div | s::divmod => { let (p, q, e) = a.same(&b); let (d, m) = p.divmod(&q); let m = wrap(Decimal::new(m, e)); match n.0 { s::div => d.value(), s::divmod => Value::arr(vec![d.value(), m]), _ => m } }
             s::op_lt => Bool(a.cmp(&b).is_lt()), s::op_gt => Bool(a.cmp(&b).is_gt()), s::op_le => Bool(a.cmp(&b).is_le()), s::op_ge => Bool(a.cmp(&b).is_ge()),
-            s::op_pow | s::pow => { let Int(p) = y else { return Ok(Float(a.f().powf(b.f()))) }; let mut o = Decimal::new(int(1), 0); let mut base = a; let mut p2 = p.unsigned_abs(); while p2 > 0 { if p2 & 1 == 1 { o = o.mul(&base); } base = base.mul(&base); p2 >>= 1; } wrap(if *p < 0 { Decimal::new(int(1), 0).div(&o) } else { o }) }
+            s::op_pow | s::pow => { let Int(p) = y else { return Ok(Float(a.f().powf(b.f()))) }; let mut o = Decimal::new(int(1), 0); let mut base = (*a).clone(); let mut p2 = p.unsigned_abs(); while p2 > 0 { if p2 & 1 == 1 { o = o.mul(&base); } base = base.mul(&base); p2 >>= 1; } wrap(if *p < 0 { Decimal::new(int(1), 0).div(&o) } else { o }) }
             _ => return self.no_method(x, n),
         })
     }

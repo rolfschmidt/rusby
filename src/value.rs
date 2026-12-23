@@ -124,6 +124,8 @@ impl Env {
     #[inline(always)] pub fn get(&self, i: usize) -> Value { debug_assert!(i < self.len); unsafe { (*self.ptr.get().add(i)).clone() } }
     #[inline(always)] pub fn peek(&self, i: usize) -> Option<&Value> { debug_assert!(i < self.len); unsafe { Some(&*self.ptr.get().add(i)) } }
     #[inline(always)] pub fn set(&self, i: usize, v: Value) { debug_assert!(i < self.len); unsafe { (*self.ptr.get().add(i)).assign(v) } }
+    /// Nil again for everything from `n` on, for a block inside of machine code.
+    pub fn clear_from(&self, n: usize) { self.reset_from(n); }
     /// Variables of the block `d` levels further out.
     #[inline(always)] pub fn up(&self, d: u16) -> &Env { let mut e = self; for _ in 0..d { e = e.parent.as_ref().unwrap(); } e }
     /// All variables back to nil, for the next round of a block.
@@ -315,7 +317,19 @@ impl Value {
     #[inline(always)] unsafe fn count(&self) -> *mut usize { *(self as *const Value as *const *mut usize).add(1) }
     /// Position of the first equal entry. Integers are compared right here, that is what most lists hold.
     pub fn position(l: &[Value], a: &Value) -> Option<usize> {
-        if let Int(n) = a { return l.iter().position(|x| match x { Int(y) => y == n, Float(_) => x == a, _ => false }); }
+        if let Int(n) = a {
+            let one = |x: &Value| match x { Int(y) => y == n, Float(_) => x == a, _ => false };
+            if l.len() < 24 { return l.iter().position(one); }
+            // eight at a time, as long as all of them are integers: a value is its kind and its content, one word each
+            let w = unsafe { std::slice::from_raw_parts(l.as_ptr() as *const [std::mem::MaybeUninit<u64>; 2], l.len()) }; let int = unsafe { *(a as *const Value as *const u64) };
+            let mut i = 0;
+            while i + 8 <= w.len() {
+                let c = &w[i..i + 8]; let mut other = 0; for x in c { other |= unsafe { x[0].assume_init() } ^ int; }
+                let hit = if other == 0 { let mut h = false; for x in c { h |= unsafe { x[1].assume_init() } as i64 == *n; } h } else { l[i..i + 8].iter().any(one) };
+                if hit { return l[i..].iter().position(one).map(|p| p + i); } i += 8;
+            }
+            return l[i..].iter().position(one).map(|p| p + i);
+        }
         l.iter().position(|x| x == a)
     }
     pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().clone() } else { String::new() } }

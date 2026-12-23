@@ -71,7 +71,7 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - `shortest_path` copies the path only for a `skip_on` that reads `path` or `seen`.
 
 The JIT (`src/jit.rs`) translates code after 300 runs. Integers, conditions, local variables, list
-entries, attributes, coordinates and jumps become machine code, every other node calls the interpreter. Variables stay in their `Env`, so there is never a way back to take. A new node type needs no
+entries, attributes, coordinates and jumps become machine code, every other node calls the interpreter. Blocks of the usual iterators become a part of the code around them (`block_loop`), calls of a known method skip the search (`direct_call`). Variables stay in their `Env`, so there is never a way back to take. A new node type needs no
 change there. `RUSBY_JIT=0` switches it off, `RUSBY_JIT=1` translates at the first run. `tests/all.sh` runs everything both ways.
 
 Two things keep the processor from waiting, do not undo them:
@@ -95,13 +95,11 @@ December 2026: 4.0 times as fast as Ruby 4.0.10 over all years, 2.0 times as fas
 
 | What | rusby | Ruby | Ruby with YJIT | Seen in |
 | --- | --- | --- | --- | --- |
-| Call of a method with a block, `yield` | 50 ns | 46 ns | 16 ns | |
+| Call of a method with a block, `yield` | 42 ns | 46 ns | 21 ns | |
 | Call with keyword arguments | 43 ns | 40 ns | 13 ns | 2024/22, `pos?` in 2023/14 |
-| Call of a small method | 18-25 ns | 26-28 ns | 11 ns | 2022/15, 2022/19 |
-| Recursion (`fib`) | 16 ns | 14 ns | below 5 ns | |
-| Empty block of `each`, `map` | 11-13 ns | 18-32 ns | 1-10 ns | everywhere |
-| `BigDecimal` | | | | 2023/24, 0.5 s |
-| Regex and text conversion | | | | 2024/13, 2024/03, 2015/12 |
+| Call of a small method | 14 ns | 29 ns | 11-20 ns | 2022/15, 2022/19 |
+| Recursion (`fib`) | 10 ns | 17 ns | 1 ns | |
+| Z3 | | | | 2024/13, the time is spent in the library |
 | Parts of a few milliseconds | | | | loading and the first runs before the JIT starts |
 
 Still over a minute, in Ruby too: 2018/11 part 2 (sums of many list slices).
@@ -122,13 +120,14 @@ iterators and block calls 10 %. The rest is spread over many core functions.
 | Small methods calculated in place | 2022/15 from 24 s to 17 s |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
 | `BigInt::parse` with 18 digits at once | 2019/11 from 30 s to 3 s |
+| Blocks of iterators inside of the machine code | a round of `each` from 11 ns to 2 ns, days only about 5 % because the time is spent elsewhere |
 | Index by position for vector keys, last hit in a hash | maps and sets of positions, repeated keys |
 | `delete_at` and `shift` move the shorter side | 2018/05 from 4.6 s to 1.2 s |
 
 ### Ideas
 
-- Machine code calls machine code directly: today every call goes through `h_call`, `call_ready`, `frame` and `run_code`.
-- Blocks of `each`, `times` and `map` as a part of the machine code around them, without a call per round.
+- Calls without `h_direct`: arguments straight into the variables of the callee, then a jump into its machine code.
+- Loops that run only once, such as in `part1`, never get translated as a whole. Only their blocks do.
 - Keyword arguments in `call_ready`, their slots are known when the code is translated.
 - Remember the kind of a variable while translating, so integers are not checked again at every step.
 - Fewer reference counts: a value that only moves from one variable to another does not need any.

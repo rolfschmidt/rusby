@@ -1,4 +1,5 @@
 # compared with Ruby: code that runs often enough to become machine code
+require "set"
 N = 1000
 def calc(a, b)
   [a + b, a - b, a * b, a & 7, a | 8, a ^ 5, a < b, a <= b, a > b, a >= b, a == b, a != b, [a, b].max, [a, b].min]
@@ -154,3 +155,77 @@ N.times { |i| begin; twice(i) { |v| raise ArgumentError, 'x' if v % 3 == 0; v };
 p errors
 def deep(n, &b) = n == 0 ? b.call(1) : deep(n - 1) { |x| b.call(x + 1) }
 p (1..400).map { |i| deep(i % 6) { |x| x * 2 } }.sum
+# blocks that become a part of the code around them
+def inner(l, n)
+  r = []
+  l.each { |x| next if x == 2; break if x == 9; l.each { |y| r << x * 10 + y if y < x }; r << -x }
+  r << l.each_with_index { |x, i| break [x, i] if i == 1 }
+  r << l.map { |x| next 0 if x == 1; x.even? ? (break 5) : x }
+  r << l.map { |x| (1..3).map { |y| x + y } } << (1...4).map { |x| x * n }
+  r << l.any? { |x| x > n } << l.all? { |x| x > 0 } << l.none? { |x| x == n } << l.count { |x| x.odd? } << (3..6).count { |x| x > n }
+  r << 3.times { |i| n += i } << n << 0.times { raise } << [].map { 1 } << [].all? { false }
+  r << (2..4).each_with_index { |x, i| r << x * i }.size
+  n.times { |i| return r << i if i == 4 }
+  r
+end
+400.times { |i| out = inner([1, 2, 3, 4], i % 7) }
+p out, inner([3, 9, 1], 2)
+def closures(l)
+  f = []
+  l.each { |x| y = x; f << -> { y += 1 } if x > 1; z = 5 if x == 1; f << z }
+  l.each { |x| q ||= x; f << q }
+  f.map { |g| g.respond_to?(:call) ? [g.call, g.call] : g }
+end
+400.times { out = closures([1, 2, 3]) }
+p out
+def broken(l)
+  l.each { |x| l.map { |y| raise ArgumentError, "at #{x}#{y}" if x + y == 5; y } }
+rescue ArgumentError => e
+  e.message
+end
+400.times { out = [broken([1, 2, 3]), broken([1])] }
+p out
+def grow(l)
+  l.each { |x| l << x + 1 if l.size < 6 }
+  l.each_with_index { |x, i| l.pop if i == 1 }
+end
+400.times { out = grow([1]) }
+p out
+def kinds(c)
+  s = 0
+  c.each { |x| s += x.is_a?(Array) ? x.sum : x }
+  s
+end
+400.times { out = [kinds([1, 2]), kinds(1..3), kinds({ 1 => 2 }), kinds(Set.new([4])), kinds(1...1)] }
+p out
+400.times { |i| out = [1, 2, 3].map { |x| [x, 5].each { |y| break y if y == 5 && x != 2 } } }
+p out
+def odd(l)
+  k = 0
+  while k < 3
+    k += 1
+    l.each { |x| next if x == k; break if x > k; k += 0 }
+    next if k == 1
+    v = l.map { |x| x == 3 ? (next k) : x }
+  end
+  [k, v]
+end
+400.times { out = odd([1, 2, 3]) }
+p out
+tree = { v: 1, c: [{ v: 2, c: [] }, { v: 3, c: [{ v: 4, c: [] }] }] }
+def walk(t, d = 0)
+  n = t[:v] * d
+  t[:c].each { |x| n += walk(x, d + 1) }
+  n
+end
+400.times { out = walk(tree) }
+p out
+class Array
+  def each_pair_sum
+    s = 0
+    each { |a| each { |b| s += a * b } }
+    s
+  end
+end
+400.times { out = [1, 2, 3].each_pair_sum }
+p out

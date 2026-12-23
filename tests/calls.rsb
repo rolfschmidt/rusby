@@ -95,3 +95,19 @@ t = [5, 6]
 t.each_index { |k| t[k] += k }
 t.each { |x| t.size > 4 ? break : t << x }
 p t
+# known methods: other receivers, new versions, class methods and subclasses at the same place
+class Shape; def name = 'shape'; def self.make(x) = [self, x]; def self.both(x) = make(x) + make(x + 1); def area(k) = k * 2; def show(k) = "#{name} #{area(k)}"; end
+class Round < Shape; def name = 'round'; def area(k) = k * 3; def self.make(x) = [x]; end
+list = [Shape.new, Round.new]
+seen = nil
+500.times { |j| seen = list.map { |q| q.show(j) } + [Shape.both(j).size, Round.both(j)] }
+p seen
+class Round; def area(k) = 'new'; end
+p list.map { |q| q.show(1) }
+def top_level(k) = k.is_a?(String) ? other_one(k) : other_one(k + 1)
+def other_one(k) = [k]
+500.times { |j| seen = [top_level(j), top_level('a')] }
+def other_one(k) = { k => 1 }
+p seen, top_level(1)
+nums = (1..50).to_a
+p nums.include?(50), nums.include?(51), nums.index(17), nums.index(1), (nums + [2.5, 60.0]).index(60), ([nil] * 20 + [3]).index(3), (nums + [nil, 'x', 99]).index(99), nums.index(8), nums.index(9)

@@ -128,6 +128,21 @@ extern "C" fn h_text(it: &Interp, n: &Node, a: *mut Value) -> Two {
     for x in l { if let N::Str(t, _) = &x.k { o.push_str(t); } else { let v = unsafe { a.add(i).read() }; i += 1; if r.is_ok() { r = it.to_s_into(&v, &mut o); } v.discard(); } }
     two(r.map(|_| Value::string(o)))
 }
+/// Variables for a block that is part of the code around it.
+extern "C" fn h_env(c: &Code, env: &Rc<Env>) -> Two { Two(unsafe { std::mem::transmute::<Rc<Env>, usize>(Env::new(c.nslots, Some(env.clone()))) } as u64, 0) }
+/// New ones, because somebody still holds those of the last round.
+extern "C" fn h_env_new(c: &Code, env: &mut Rc<Env>) { let p = env.parent.clone(); *env = Env::new(c.nslots, p); }
+extern "C" fn h_env_clear(env: &Rc<Env>, n: usize) { env.clear_from(n); }
+extern "C" fn h_env_drop(env: *mut Rc<Env>) { drop(unsafe { env.read() }) }
+/// First and last + 1 of a range that goes upwards, both as integers in the two slots. 0 if it is something else.
+extern "C" fn h_range(r: &Value, out: *mut Value) -> Two {
+    if let Range(q) = r { if let (Int(a), Int(b)) = (&q.0, &q.1) { if a < b { if let Some(e) = b.checked_add(!q.2 as i64) { unsafe { out.write(Int(*a)); out.add(1).write(Int(e)); } return Two(1, 0); } } } } Two(0, 0)
+}
+extern "C" fn h_push(l: &Value, t: u64, p: u64) { if let Arr(l) = l { l.borrow_mut().push(unsafe { val(t, p) }); } }
+/// Something left a block through the interpreter. The value goes to `out`: 1 `next`, 2 `break`, 3 `redo`, 0 everything else.
+extern "C" fn h_left(t: u64, p: u64, out: *mut Two) -> Two { let Err(e) = res(Two(t, p)) else { unreachable!() }; let (k, r) = match *e { Ctrl::Next(v) => (1, Ok(v)), Ctrl::Break(0, v) => (2, Ok(v)), Ctrl::Redo => (3, Ok(Nil)), x => (0, Err(Box::new(x))) }; unsafe { out.write(two(r)); } Two(k, 0) }
+/// A call whose method is known, the code has checked that it still is the right one.
+extern "C" fn h_direct(it: &Interp, n: &Node, m: &Rc<Method>, l: &Value, a: *mut Value) -> Two { let N::Call(c) = &n.k else { unreachable!() }; let r = it.call_known(m, n.line, l, unsafe { std::slice::from_raw_parts_mut(a, c.args.len()) }); if r.is_err() { it.mark_err(n, &r); } two(r) }
 /// `yield`, takes over the arguments.
 extern "C" fn h_yield(it: &Interp, n: &Node, fr: &Rc<Frame>, a: *mut Value) -> Two { let N::Yield(l) = &n.k else { unreachable!() }; two(it.yield_vals(n, fr, unsafe { std::slice::from_raw_parts_mut(a, l.len()) })) }
 /// A list of values that wait on the stack.
@@ -172,18 +187,22 @@ thread_local! { static OBJ: Cell<i32> = const { Cell::new(-1) }; }
 // ---- compiler
 const NIL: i32 = 0; const BOOL: i32 = 1; const INT: i32 = 2; const PLAIN: i32 = 4; // kinds up to here have no reference counter
 struct Loop { next: L, brk: L, live: usize }
-struct Jit { a: Asm, live: usize, max: usize, native: usize, errs: Vec<HashMap<usize, L>>, loops: Vec<Loop>, exit: L, kind: Kind, void: bool, err: i32, y: Lay, it: *const Interp, me: Option<Rc<ObjT>> }
+/// A block inside of the code. `want`: its value is needed.
+struct Block { next: L, brk: L, live: usize, want: bool }
+/// The receiver of a known call: an object of this class, or exactly this class.
+enum Me { Class(u32), Is(usize) }
+struct Jit { a: Asm, live: usize, max: usize, native: usize, errs: Vec<HashMap<usize, L>>, loops: Vec<Loop>, blocks: Vec<Block>, exit: L, kind: Kind, void: bool, err: i32, y: Lay, it: *const Interp, me: Option<Rc<ObjT>>, /// pointer and number of the class if the code belongs to a method of a class itself
+    owner: Option<(usize, u32)> }
 enum Arg { Slot(usize), Var(u16, u16), Fix(P) }
 
 fn compile(it: &Interp, n: &Node, kind: Kind, void: bool, me: &Value) -> Option<usize> {
     let err = { let t = two(Err(Box::new(Ctrl::Redo))); let k = t.0; drop(res(t)); k as i32 };
     let mut a = Asm::default(); let exit = a.label();
-    let mut j = Jit { a, live: 0, max: 0, native: 0, errs: vec![HashMap::new()], loops: vec![], exit, kind, void, err, y: lay(), it, me: if let Obj(o) = me { Some(o.clone()) } else { None } };
+    let mut j = Jit { a, live: 0, max: 0, native: 0, errs: vec![HashMap::new()], loops: vec![], blocks: vec![], exit, kind, void, err, y: lay(), it, me: if let Obj(o) = me { Some(o.clone()) } else { None }, owner: if let Class(c) = me { Some((unsafe { *(me as *const Value as *const usize).add(1) }, c.id)) } else { None } };
     j.a.b.extend([0x55, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57]); // push rbp rbx r12 r13 r14 r15
     j.a.b.extend([0x48, 0x81, 0xec]); let frame = j.a.b.len(); j.a.i32(0);
     j.a.mov(RBX, RDI); j.a.mov(R12, RSI); j.a.mov(R13, RDX);
-    j.a.load(RAX, R12, 0); j.a.load(R14, RAX, 16 + Env::PTR); j.a.load(RAX, RAX, 16 + Env::PARENT);
-    let top = j.a.label(); j.a.rr(&[0x85], RAX, RAX); j.a.jcc(JE, top); j.a.load(R15, RAX, 16 + Env::PTR); j.a.bind(top);
+    j.levels();
     if void { j.stmt(n); j.nil(); } else { j.expr(n); }
     let done = j.exit; j.a.jmp(done);
     let l = j.errs.pop().unwrap(); j.unwind(l, 0, done);
@@ -198,6 +217,11 @@ fn compile(it: &Interp, n: &Node, kind: Kind, void: bool, me: &Value) -> Option<
 /// Offset of a slot.
 fn slot(k: usize) -> i32 { k as i32 * 16 }
 impl Jit {
+    /// Loads the places of the variables for the `Env` in r12.
+    fn levels(&mut self) {
+        self.a.load(RAX, R12, 0); self.a.load(R14, RAX, 16 + Env::PTR); self.a.load(RAX, RAX, 16 + Env::PARENT);
+        let top = self.a.label(); self.a.rr(&[0x85], RAX, RAX); self.a.jcc(JE, top); self.a.load(R15, RAX, 16 + Env::PTR); self.a.bind(top);
+    }
     fn nil(&mut self) { self.a.imm(RAX, NIL as i64); }
     fn err_label(&mut self) -> L { let k = self.live; if let Some(l) = self.errs.last().unwrap().get(&k) { return *l; } let l = self.a.label(); self.errs.last_mut().unwrap().insert(k, l); l }
     fn check(&mut self) { let l = self.err_label(); self.a.cmp_imm(RAX, self.err); self.a.jcc(JE, l); }
@@ -225,6 +249,8 @@ impl Jit {
     fn count(&mut self) { let l = self.a.label(); self.a.cmp_imm(RAX, PLAIN); self.a.jcc(JBE, l); self.a.rm(0xff, 0, RDX, 0); self.a.bind(l); }
     fn expr(&mut self, n: &Node) {
         match &n.k {
+            N::Call(c) if self.can_inline(c) => self.block_loop(n, c, false),
+            N::Call(c) if self.direct(c).is_some() => { let (m, class) = self.direct(c).unwrap(); self.direct_call(n, c, m, class); }
             N::Nil => self.nil(), N::True => { self.a.imm(RAX, BOOL as i64); self.a.imm(RDX, 1); } N::False => { self.a.imm(RAX, BOOL as i64); self.a.imm(RDX, 0); }
             N::Lit(Int(i)) => { self.a.imm(RAX, INT as i64); self.a.imm(RDX, *i); }
             N::LVar(d, i) => { self.native += 1; let (r, o) = self.var(*d, *i); self.a.load(RAX, r, o); self.a.load(RDX, r, o + 8); self.count(); }
@@ -301,8 +327,12 @@ impl Jit {
                 self.native += 1; let first = self.live; for x in l { self.expr(x); self.push(); } self.live = first;
                 self.a.lea(RDI, RSP, slot(first)); self.a.imm(RSI, l.len() as i64); self.a.call(f!(h_list, (*const Value, usize)));
             }
-            N::Next(v, false) if self.kind == Kind::Block && self.live == 0 => self.leave(v),
-            N::Return(v) if self.kind == Kind::Method && self.live == 0 => self.leave(v),
+            N::Next(v, false) if self.blocks.last().map_or(false, |b| b.live == self.live) => {
+                let (to, want) = { let b = self.blocks.last().unwrap(); (b.next, b.want) }; match v { Some(v) if want => self.expr(v), Some(v) => self.stmt(v), None => {} } if want && v.is_none() { self.nil(); } self.a.jmp(to);
+            }
+            N::Break(v, false) if self.blocks.last().map_or(false, |b| b.live == self.live) => { match v { Some(v) => self.expr(v), None => self.nil() } let to = self.blocks.last().unwrap().brk; self.a.jmp(to); }
+            N::Next(v, false) if self.kind == Kind::Block && self.live == 0 && self.blocks.is_empty() => self.leave(v),
+            N::Return(v) if self.kind == Kind::Method && self.live == 0 && self.blocks.is_empty() => self.leave(v),
             N::Break(None, true) if self.loops.last().map_or(false, |l| l.live == self.live) => { self.nil(); let l = self.loops.last().unwrap().brk; self.a.jmp(l); }
             N::Next(None, true) if self.loops.last().map_or(false, |l| l.live == self.live) => { let l = self.loops.last().unwrap().next; self.a.jmp(l); }
             N::While { cond, body, neg, post: false, .. } => {
@@ -371,6 +401,7 @@ impl Jit {
             N::Case(Some(v), whens, els) if whens.iter().all(|w| w.0.iter().all(|p| matches!(p.k, N::Lit(_) | N::Str(..)))) => self.case(v, whens, |j, n| j.stmt(n), els),
             N::And(b) => { let end = self.a.label(); self.cond(&b.0, false, end); self.stmt(&b.1); self.a.bind(end); }
             N::Or(b) => { let end = self.a.label(); self.cond(&b.0, true, end); self.stmt(&b.1); self.a.bind(end); }
+            N::Call(c) if self.can_inline(c) => self.block_loop(n, c, true),
             N::OpAsgn(b, op) if op_of(*op).is_some() && matches!(&b.0.k, N::IdxAsgn(t) if crate::interp::one(&t.1)) => {
                 let (l, k) = self.entry(n, b); self.push(); self.live -= 1; self.bin(n, Some((u16::MAX, 0))); self.back(n, l, k);
             }
@@ -441,6 +472,102 @@ impl Jit {
             if c.name.0 == s::abs { let ok = self.a.label(); self.a.rr(&[0x85], RDX, RDX); self.a.jcc(JNS, ok); self.a.b.extend([0x48, 0xf7, 0xda]); self.a.jcc(JO, long); self.a.bind(ok); self.a.imm(RAX, INT as i64); } // neg rdx
             else { if c.name.0 == s::zero_q { self.a.rr(&[0x85], RDX, RDX); } else { self.a.b.extend([0xf6, 0xc2, 0x01]); } self.a.b.extend([0x0f, if c.name.0 == s::odd_q { 0x95 } else { 0x94 }, 0xc2, 0x0f, 0xb6, 0xd2]); self.a.imm(RAX, BOOL as i64); } // test dl, 1; sete dl
         } else { self.a.jmp(long); }
+    }
+    /// The script method that was called here so far, if the call is a simple one, and what its receiver has to look like.
+    fn direct(&self, c: &Call) -> Option<(Rc<Method>, Me)> {
+        let it = unsafe { &*self.it }; let (key, ver) = c.site.key.get();
+        if c.hot || !c.simple || c.safe || !matches!(c.blk, BlockArg::None) || c.args.len() > 8 || ver != it.ver.get() || c.recv.is_none() && c.args.is_empty() && c.site.field.get().0 != 0 { return None; }
+        if c.recv.is_none() && c.args.is_empty() && !c.site.m.borrow().is_some() { return None; }
+        let m = c.site.m.borrow().clone()?; let MBody::Code(code) = &m.body else { return None }; if code.zsuper || code.params.slots.as_ref()?.len() != c.args.len() { return None; }
+        if key & crate::interp::SINGLETON == 0 { return if key as usize >= it.core.len() || key == 0 { Some((m, Me::Class(key))) } else { None }; }
+        // methods of a class itself: only for the own class, its pointer is known
+        if c.recv.as_ref().map_or(true, |r| matches!(r.k, N::SelfV)) { if let Some((p, id)) = self.owner { /* the last call may have come from another class */ if key == id | crate::interp::SINGLETON { return Some((m, Me::Is(p))); } } }
+        None
+    }
+    fn direct_call(&mut self, n: &Node, c: &Call, m: Rc<Method>, me: Me) {
+        self.native += 1; let it = unsafe { &*self.it }; let (long, end) = (self.a.label(), self.a.label()); let y = self.y;
+        let l = c.recv.as_ref().filter(|r| !matches!(r.k, N::SelfV)).map(|r| self.arg(r, c.args.iter().all(pure_)));
+        let first = self.live; for x in &c.args { self.expr(x); self.push(); }
+        match &l { Some(l) => self.addr(RCX, l), None => { self.a.load(RCX, R13, 0); self.a.lea(RCX, RCX, 16 + Frame::SELF); } }
+        self.a.cmp_mem32(RBX, Interp::VER as i32, it.ver.get()); self.a.jcc(JNE, long);
+        match me {
+            Me::Class(id) => { self.a.cmp_mem(RCX, 0, y.obj); self.a.jcc(JNE, long); self.a.load(RAX, RCX, 8); self.a.load(RAX, RAX, y.class); self.a.cmp_mem32(RAX, y.id, id); self.a.jcc(JNE, long); }
+            Me::Is(p) => { self.a.imm(RAX, p as i64); self.a.rm(0x3b, RAX, RCX, 8); self.a.jcc(JNE, long); }
+        }
+        // the method stays as long as this code does
+        let m = Box::leak(Box::new(m)) as *const Rc<Method>;
+        self.a.lea(R8, RSP, slot(first)); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.imm(RDX, m as i64); self.a.call(f!(h_direct, (&Interp, &Node, &Rc<Method>, &Value, *mut Value))); self.a.jmp(end);
+        self.a.bind(long); self.a.lea(R8, RSP, slot(first)); self.a.mov(R9, R12); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R13);
+        self.a.call(f!(h_call, (&Interp, &Node, &Rc<Frame>, Option<&Value>, *mut Value, &Rc<Env>))); self.a.bind(end);
+        self.live = first; if let Some(l) = l { self.release(&[l]); } self.check();
+    }
+    /// An iterator whose block becomes a part of this code. The kind of the receiver is the one that was seen here so far.
+    fn can_inline(&self, c: &Call) -> bool {
+        let BlockArg::Code(b) = &c.blk else { return false }; let it = unsafe { &*self.it }; let (class, ver) = c.site.key.get();
+        if !c.simple || c.safe || c.recv.is_none() || !c.args.is_empty() || !c.site.core.get() || ver != it.ver.get() || b.nslots > 24 || self.blocks.len() > 4 { return false; }
+        let k = class as usize; let list = k == crate::interp::k::ARR || k == crate::interp::k::RANGE;
+        match c.name.0 { s::times => k == crate::interp::k::INT && b.params.plain == Some(1), s::each_with_index => list && b.params.plain == Some(2), s::each | s::map | s::collect | s::any_q | s::all_q | s::none_q | s::count => list && b.params.plain == Some(1), _ => false }
+    }
+    fn at(&mut self, k: usize) { self.a.load(RAX, RSP, slot(k)); self.a.load(RDX, RSP, slot(k) + 8); }
+    fn block_loop(&mut self, n: &Node, c: &Call, void: bool) {
+        self.native += 2; let BlockArg::Code(b) = &c.blk else { unreachable!() }; let (class, ver) = c.site.key.get(); let y = self.y; let name = c.name.0;
+        let list = class as usize == crate::interp::k::ARR; let want = !matches!(name, s::each | s::times | s::each_with_index); let map = matches!(name, s::map | s::collect);
+        let (long, top, next, body, finish, brk, close, done) = (self.a.label(), self.a.label(), self.a.label(), self.a.label(), self.a.label(), self.a.label(), self.a.label(), self.a.label());
+        // slots: receiver, index, end, result so far, outer r12, variables of the block, value on the way out
+        self.expr(c.recv.as_ref().unwrap()); let l = self.push(); let start = self.live;
+        let (i, e, o, s_, v) = (l + 1, l + 2, l + 3, l + 4, l + 5); let r = l + 6; self.max = self.max.max(r + 1);
+        self.a.cmp_mem32(RBX, Interp::VER as i32, ver); self.a.jcc(JNE, long);
+        let int = |j: &mut Jit, k: usize, x: i64| { j.a.imm(RAX, INT as i64); j.a.store(RSP, slot(k), RAX); j.a.imm(RAX, x); j.a.store(RSP, slot(k) + 8, RAX); };
+        if name == s::times { self.a.cmp_mem(RSP, slot(l), INT); self.a.jcc(JNE, long); int(self, i, 0); int(self, e, 0); self.a.load(RAX, RSP, slot(l) + 8); self.a.store(RSP, slot(e) + 8, RAX); }
+        else if list { self.a.cmp_mem(RSP, slot(l), y.arr); self.a.jcc(JNE, long); int(self, i, 0); int(self, e, 0); }
+        else { self.a.lea(RDI, RSP, slot(l)); self.a.lea(RSI, RSP, slot(i)); self.a.call(f!(h_range, (&Value, *mut Value))); self.a.cmp_imm(RAX, 1); self.a.jcc(JNE, long); }
+        if map { self.a.lea(RDI, RSP, slot(o)); self.a.imm(RSI, 0); self.a.call(f!(h_list, (*const Value, usize))); self.a.store(RSP, slot(o), RAX); self.a.store(RSP, slot(o) + 8, RDX); } else { int(self, o, 0); }
+        int(self, s_, 0); self.a.store(RSP, slot(s_) + 8, R12); int(self, v, 0);
+        self.a.imm(RDI, &**b as *const Code as i64); self.a.mov(RSI, R12); self.a.call(f!(h_env, (&Code, &Rc<Env>))); self.a.store(RSP, slot(v) + 8, RAX);
+        self.a.lea(R12, RSP, slot(v) + 8); self.levels(); self.live = v + 1;
+        // each_with_index counts from 0, also for a range
+        let first = if name == s::each_with_index && !list { self.a.load(RAX, RSP, slot(i) + 8); self.a.store(RSP, slot(o) + 8, RAX); true } else { false };
+        self.a.bind(top);
+        // is there another entry?
+        if list { self.a.load(RCX, RSP, slot(l) + 8); self.a.load(RDX, RSP, slot(i) + 8); self.a.rm(0x03, RDX, RCX, y.head); self.a.rm(0x3b, RDX, RCX, y.len); self.a.jcc(JAE, finish); } else { self.a.load(RDX, RSP, slot(i) + 8); self.a.rm(0x3b, RDX, RSP, slot(e) + 8); self.a.jcc(JGE, finish); }
+        // variables: fresh ones if a block kept the last ones, otherwise back to nil
+        let (kept, ready) = (self.a.label(), self.a.label()); let given = b.params.plain.unwrap();
+        self.a.load(RAX, R12, 0); self.a.cmp_mem(RAX, 0, 1); self.a.jcc(JNE, kept);
+        if b.nslots > given { self.a.mov(RDI, R12); self.a.imm(RSI, given as i64); self.a.call(h_env_clear as extern "C" fn(&Rc<Env>, usize) as usize); }
+        self.a.jmp(ready); self.a.bind(kept); self.a.imm(RDI, &**b as *const Code as i64); self.a.mov(RSI, R12); self.a.call(h_env_new as extern "C" fn(&Code, &mut Rc<Env>) as usize); self.levels(); self.a.bind(ready);
+        if name == s::each_with_index { self.a.load(RDX, RSP, slot(i) + 8); if first { self.a.rm(0x2b, RDX, RSP, slot(o) + 8); } self.a.imm(RAX, INT as i64); self.set(0, 1, false); }
+        if list { self.a.load(RCX, RSP, slot(l) + 8); self.a.load(R8, RSP, slot(i) + 8); self.a.rm(0x03, R8, RCX, y.head); self.a.shl(R8, 4); self.a.rm(0x03, R8, RCX, y.ptr); self.a.load(RAX, R8, 0); self.a.load(RDX, R8, 8); self.count(); } else { self.a.load(RDX, RSP, slot(i) + 8); self.a.imm(RAX, INT as i64); }
+        self.set(0, 0, false);
+        self.a.bind(body);
+        self.errs.push(HashMap::new()); self.blocks.push(Block { next, brk, live: self.live, want });
+        if want { self.expr(&b.body); } else { self.stmt(&b.body); }
+        self.blocks.pop(); let l_ = self.errs.pop().unwrap();
+        self.a.bind(next);
+        if map { self.a.mov(RSI, RAX); self.a.lea(RDI, RSP, slot(o)); self.a.call(h_push as extern "C" fn(&Value, u64, u64) as usize); }
+        else if want {
+            let (no, more) = (self.a.label(), self.a.label()); self.jump(false, no);
+            let answer = |j: &mut Jit, x: i64| { j.a.imm(RAX, BOOL as i64); j.a.imm(RDX, x); j.a.jmp(brk); };
+            match name { s::any_q => answer(self, 1), s::none_q => answer(self, 0), s::count => self.a.rm(0xff, 0, RSP, slot(o) + 8), _ => {} } self.a.jmp(more);
+            self.a.bind(no); if name == s::all_q { answer(self, 0); } self.a.bind(more);
+        }
+        self.a.rm(0xff, 0, RSP, slot(i) + 8); self.a.jmp(top);
+        // left through the interpreter
+        let caught = self.a.label(); self.unwind(l_, self.live, caught); self.a.bind(caught);
+        self.a.mov(RDI, RAX); self.a.mov(RSI, RDX); self.a.lea(RDX, RSP, slot(r)); self.a.call(f!(h_left, (u64, u64, *mut Two)));
+        let again = self.a.label(); self.a.cmp_imm(RAX, 1); self.a.jcc(JE, again); self.a.cmp_imm(RAX, 3); self.a.jcc(JE, body); self.a.jmp(close);
+        self.a.bind(again); self.at(r); if !want { let l = self.a.label(); self.a.cmp_imm(RAX, PLAIN); self.a.jcc(JBE, l); self.free(); self.a.bind(l); } self.a.jmp(next);
+        // the end: the result waits while everything else is given back
+        self.a.bind(finish);
+        match name { s::any_q => { self.a.imm(RAX, BOOL as i64); self.a.imm(RDX, 0); } s::all_q | s::none_q => { self.a.imm(RAX, BOOL as i64); self.a.imm(RDX, 1); } s::count => self.at(o), _ if map => { self.at(o); self.count(); } _ if void => self.nil(), _ => { self.at(l); self.count(); } }
+        self.a.bind(brk); self.a.store(RSP, slot(r), RAX); self.a.store(RSP, slot(r) + 8, RDX);
+        self.a.bind(close); self.a.lea(RDI, RSP, slot(v) + 8); self.a.call(h_env_drop as extern "C" fn(*mut Rc<Env>) as usize); self.a.load(R12, RSP, slot(s_) + 8); self.levels();
+        self.at(r); if map { self.drop_keep(o); }
+        self.live = start; self.a.jmp(done);
+        // another kind of receiver: a normal call
+        self.a.bind(long); self.a.lea(RCX, RSP, slot(l)); self.a.imm(R8, 8); self.a.mov(R9, R12); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R13);
+        self.a.call(f!(h_call, (&Interp, &Node, &Rc<Frame>, Option<&Value>, *mut Value, &Rc<Env>)));
+        self.a.bind(done); self.release(&[Arg::Slot(l)]); self.check();
+        if void { let l = self.a.label(); self.a.cmp_imm(RAX, PLAIN); self.a.jcc(JBE, l); self.free(); self.a.bind(l); }
     }
     /// Prepares `l[k] op= x`: list and key wait, the current value is in rax and rdx.
     fn entry(&mut self, n: &Node, b: &(Node, Node)) -> (Arg, usize) {

@@ -17,7 +17,7 @@ pub const CORE: &[(&str, &str)] = &[("Object", ""), ("NilClass", "Object"), ("Tr
 pub mod k { pub const NIL: usize = 1; pub const TRUE: usize = 2; pub const FALSE: usize = 3; pub const INT: usize = 5; pub const FLOAT: usize = 6; pub const SYM: usize = 7; pub const STR: usize = 8;
     pub const ARR: usize = 9; pub const HASH: usize = 10; pub const SET: usize = 11; pub const VEC: usize = 12; pub const RANGE: usize = 13; pub const PROC: usize = 14; pub const REGEX: usize = 15; pub const CLASS: usize = 16;
     pub const HEAP: usize = 17; pub const ENUM: usize = 18; pub const MATCH: usize = 19; pub const MAP: usize = 20; pub const STRUCT: usize = 21; pub const EXC: usize = 22; }
-const SINGLETON: u32 = 0x8000_0000;
+pub const SINGLETON: u32 = 0x8000_0000;
 
 pub struct Interp {
     pub ver: Cell<u32>, pub ids: Cell<u32>, pub line: Cell<u32>, pub core: Vec<Rc<ClassT>>, pub globals: RefCell<FxMap<Id, Value>>, pub redef: Cell<bool>, pub jit: Cell<u32>,
@@ -449,6 +449,13 @@ impl Interp {
             }
         } else if let Some(r) = self.kw_call(c, recv, b.as_ref(), env, fr)? { r } else { let a = self.args(&c.args, env, fr)?; self.dispatch(c, recv, &a, b.as_ref(), fr) };
         end_break(res, b.as_ref())
+    }
+    /// Like `call_vals` if the method is known already.
+    pub fn call_known(&self, m: &Rc<Method>, line: u32, recv: &Value, a: &mut [Value]) -> Res {
+        let MBody::Code(code) = &m.body else { unreachable!() }; let l = code.params.slots.as_ref().unwrap();
+        let new = Self::vars(m, code); for (i, x) in l.iter().zip(a) { new.set(*i as usize, std::mem::replace(x, Nil)); }
+        if line < SYSTEM { self.line.set(line); } self.exact.set(false);
+        let nf = self.frame(m, code, recv, &[], None); let r = self.run_code_body(m, code, recv, &new, nf); Self::keep(m, new); r
     }
     /// A call whose receiver and arguments are ready, for machine code. The arguments are gone afterwards.
     pub fn call_vals(&self, c: &Call, line: u32, env: E, fr: F, recv: &Value, a: &mut [Value]) -> Res {
