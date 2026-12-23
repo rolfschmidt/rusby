@@ -1,0 +1,117 @@
+== syntax_bracket.rsb
+syntax_bracket.rsb:3: syntax error, expected ']', got 'y'
+
+  2 |   x = [1, 2   <- this '[' is still open
+> 3 |   y = 3
+    |   ^
+  4 | end
+
+syntax_bracket.rsb:6: syntax error, unexpected ')'
+
+> 6 | puts foo)
+    |         ^
+
+1 files, 1 with errors
+== syntax_extra_end.rsb
+syntax_extra_end.rsb:4: syntax error, unexpected 'end'
+
+  3 | end
+> 4 | end
+    | ^^^
+
+1 files, 1 with errors
+== syntax_interpolation.rsb
+syntax_interpolation.rsb:1: syntax error, unexpected end of file
+
+> 1 | puts "a #{1 + } b"
+    |               ^
+
+1 files, 1 with errors
+== syntax_missing_end.rsb
+syntax_missing_end.rsb:12: syntax error, expected 'end', got end of file
+
+   4 |       if line.present?   <- this 'if' has no 'end'
+  ... |
+  11 |   end
+> 12 | end
+
+1 files, 1 with errors
+== syntax_several.rsb
+syntax_several.rsb:4: syntax error, expected ')', got 'end'
+
+  3 |     foo(1, 2   <- this '(' is still open
+> 4 |   end
+    |   ^^^
+
+syntax_several.rsb:7: syntax error, expected ']', got '}'
+
+  6 |   def two
+> 7 |     [1, 2}   <- this '[' is still open
+    |          ^
+  8 |   end
+
+syntax_several.rsb:12: syntax error, unexpected 'end'
+
+  11 |     1 +
+> 12 |   end
+     |   ^^^
+  13 | end
+
+1 files, 1 with errors
+== syntax_text.rsb
+syntax_text.rsb:3: syntax error, text without its closing '
+
+  2 |   def one
+> 3 |     x = 'abc
+    |         ^
+  4 |   end
+
+1 files, 1 with errors
+== run_arguments.rsb
+run_arguments.rsb:5: wrong number of arguments (given 1, expected 2) (ArgumentError)
+
+> 5 | f(1)
+== run_builtin_arguments.rsb
+run_builtin_arguments.rsb:2: missing arguments for a built-in method (ArgumentError)
+
+  1 | m = "ab".to_map
+> 2 | m.shortest_path(1)
+== run_constant.rsb
+run_constant.rsb:1: uninitialized constant Vectr, did you mean 'Vector'? (NameError)
+
+> 1 | puts Vectr.new(1, 2)
+    |      ^^^^^
+== run_deep.rsb
+run_deep.rsb:3: too deep (ArgumentError)
+
+  2 |   deep(n + 1) if n < 40
+> 3 |   raise ArgumentError, "too deep" if n == 40
+  4 | end
+
+  run_deep.rsb:3 in deep
+  run_deep.rsb:2 in deep
+  run_deep.rsb:2 in deep
+  run_deep.rsb:2 in deep
+  run_deep.rsb:2 in deep
+  run_deep.rsb:2 in deep
+  run_deep.rsb:2 in deep
+  run_deep.rsb:2 in deep
+  ... 32 more
+  run_deep.rsb:2 in deep
+  run_deep.rsb:5
+== run_method.rsb
+run_method.rsb:3: undefined method 'siez' for "a" (String), did you mean 'size'? (NoMethodError)
+
+  2 |   def self.first_big(list)
+> 3 |     list.detect { |v| v.siez > 2 }
+    |                         ^^^^
+  4 |   end
+
+  run_method.rsb:3 in Util.first_big
+  run_method.rsb:7
+== run_variable.rsb
+run_variable.rsb:2: undefined variable or method 'totla', did you mean 'total'? (NameError)
+
+  1 | total = 5
+> 2 | puts totla
+    |      ^^^^^

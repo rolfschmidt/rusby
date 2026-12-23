@@ -771,7 +771,7 @@ impl Interp {
         }
         if matches!(n.0, s::file | s::file_test | s::test_q | s::part2_q | s::all_chars) { let fr = Rc::new(Frame { self_: r.clone(), cref: c.clone(), block: None, id: 0, meth: None, args: vec![], public_def: true }); return self.kernel(n, a, b, &fr); }
         // `Map.init_map` comes from Hash
-        if let Some(p) = &c.sup { if (c.id as usize) < self.core.len() && p.id != 0 || id == k::MAP { return self.class_m(&Class(p.clone()), p, n, a, b); } }
+        if let Some(p) = &c.sup { if id == k::MAP { return self.class_m(&Class(p.clone()), p, n, a, b); } }
         let f = |i: usize| -> Res<f64> { match a.get(i).and_then(float) { Some(x) => Ok(x), None => self.err("TypeError", "number expected") } };
         ok!(match (&*cn, n.0) {
             ("Set", s::op_idx) => Value::set_of(a.iter().cloned()), ("Array", s::wrap) => match &a[0] { Arr(_) => a[0].clone(), Nil => Value::arr(vec![]), x => Value::arr(vec![x.clone()]) }, ("Array", s::op_idx) => Value::arr(a.to_vec()),

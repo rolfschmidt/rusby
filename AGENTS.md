@@ -54,16 +54,12 @@ Measure with `perf` before adding another one.
 ## Checks
 
 ```bash
-cargo build --release
-target/release/rusby tests/rusby.rsb     # every line has to be ok
-target/release/rusby tests/reference.rsb # all examples of the reference have to be right
-target/release/rusby tests/parallel.rsb  # every line has to be ok
-tests/errors.sh                          # error messages have to look like tests/errors.txt
-target/release/rusby tests/z3.rsb        # every line has to be ok, needs libz3-4
-target/release/rusby tests/core.rsb      # output has to match Ruby with helper.rb
-target/release/rusby tests/loops.rsb     # output has to match Ruby with helper.rb
-target/release/rusby tests/bigint.rsb    # output has to match Ruby
+./setup.sh
+tests/all.sh
 ```
+
+Run it before every push. `tests/core.txt`, `loops.txt` and `bigint.txt` are the output of Ruby with `helper.rb`, so these three
+scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`
 and an entry in the reference of the README, also in the table above it. Write `# => ?` as the result and let rusby fill it in:
