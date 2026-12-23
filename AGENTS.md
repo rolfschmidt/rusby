@@ -122,7 +122,7 @@ single part should be faster than in Ruby.
 
 ### State
 
-December 2026: 8.2 times as fast as Ruby 4.0.10 over all years, 2.0 times as fast as Ruby with YJIT before the JIT was added
+December 2026: 8.1 times as fast as Ruby 4.0.10 over all years, 2.0 times as fast as Ruby with YJIT before the JIT was added
 (not measured again since). `bench.sh` in `rusby-benchmark` prints the current numbers. All times come from a laptop (Ryzen AI Max+ PRO 395, WSL). Its clock
 changes a lot, so compare two versions in cycles (`perf stat -e cycles:u`), not in seconds.
 
