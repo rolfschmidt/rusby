@@ -1,0 +1,67 @@
+# compared with Ruby: expressions and conditions that calculate with integers, and everything that is none after all
+class Calc
+  attr_accessor :a, :b
+  def initialize(a, b); @a = a; @b = b; end
+  def mix(o, k) = @a * k + o.b - b.abs % 7
+  def test(o, k) = (@a > k || o.a == b) && !(k.even? && a - k < 3)
+  def bump(k); @a += k; @b -= a / 3; @a = [@a, 50].min; a + @b; end
+  def big?(k) = k > a
+end
+class Other < Calc; def a = 1; def big?(k) = false; end
+MAX = 9_223_372_036_854_775_807
+def run(l, x, y, z)
+  r = []
+  s = x
+  s += y * 3
+  s -= z
+  s *= 2
+  s %= 1000 if s.is_a?(Integer)
+  s /= 3
+  r << s << x + y * z - x / 2 << (x - y).abs + [x, y, z].max << [x, y].min * [y, z].max << (x & y | z ^ 5)
+  r << 1 if x < y && y < z || x == z
+  r << 2 if !(x >= y) || (z - x) % 3 == 1
+  r << 3 unless x + 1 != y
+  r << (x > y ? x - y : y - x) << (x <= z) << (x + y == z)
+  i = 0
+  l.each_with_index { |v, k| i += v * k if k % 2 == 0 && v < 90; i -= l[k] - l[0] if k > 0 && l[k - 1] != v; s += i }
+  t = 0
+  while t < 5 do t += 1; next if t == x; i += t * t; break if i > 5000 end
+  r << i << s << t
+end
+out = nil
+500.times { |k| out = run([3, 5, 5, 8], k, 7, k - 3) }
+p out
+[[MAX, 1, 2], [2, MAX, MAX], [-MAX, -5, 3], [1.5, 2, 3], [2**70, 3, 5]].each { |x, y, z| p((run([x.to_i, 2, 3], x, y, z) rescue [x, $!.class])) }
+p((run([1, 'a'], 1, 2, 3) rescue $!.class), (run([1, nil], 1, 2, 3) rescue $!.class), (run([1, 2], nil, 2, 3) rescue $!.class), (run([1, 2], 1, 0, 0) rescue $!.class))
+c, o, q = Calc.new(4, 9), Other.new(5, 2), Calc.new(6, 1)
+500.times { |k| x = k.odd? ? c : o; y = k % 3 == 0 ? o : q; out = [x.mix(y, k), x.test(y, k), y.bump(k % 9), x.big?(k), (x.a + y.b > 12), x.a, y.b, (x.big?(k) && y.a < 100)] }
+p out
+500.times { |k| c.a = 2.5 if k == 450; c.b = 'x' if k == 480; out = [(c.mix(q, 2) rescue 'no'), (c.a > 2), (c.test(q, 1) rescue 'no'), (c.a + 1)] }
+p out
+def outer(n)
+  a = 0
+  b = 100
+  n.times { |i| (0..2).each { |j| 1.times { a += i * j + b; b -= 1 if a > b && j == 2; b = 100 if b < 0 } } }
+  [a, b]
+end
+400.times { out = outer(6) }
+p out
+def texts(a, b) = [a == b, a != b, a < b, (a > b ? 1 : 2), (a == b || a.size == 2), a + b]
+500.times { out = texts('ab', 'cd') + texts([1], [1]).first(2) rescue out = $!.class }
+p out, (texts([1], [1]) rescue $!.class)
+500.times { |i| out = texts(i, 3) rescue out = $!.class }
+p out
+v, w = Vector.new(1, 2), Vector.new(3, 4.5)
+400.times { |i| out = [v + Vector.new(i, 1), v - v, v + w, Vector.new(MAX, 0) - v, v + 1] rescue out = $!.class }
+p out.is_a?(Class) ? out : out.map(&:to_s)
+def change(k, l)
+  x = k
+  l.each { |v| x = v if v == 4; x += 1 if x < 10; x = x.to_s if v == 9 }
+  x
+end
+500.times { out = [change(1, [1, 4, 6]), change(1, [1, 9]), (change(1, [9, 1]) rescue 'cmp')] }
+p out
+class Array; def min = 42; end
+p run([3, 5, 5, 8], 1, 7, 2)
+class Integer; def abs = 1000; end
+p run([3, 5, 5, 8], 1, 7, 2)

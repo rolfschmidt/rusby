@@ -77,7 +77,8 @@ The JIT (`src/jit.rs`) translates code after 300 runs. Integers, conditions, loc
 entries, attributes, coordinates and jumps become machine code, every other node calls the interpreter. Blocks of the usual iterators become a part of the code around them (`block_loop`), calls of a known method skip the search (`direct_call`). Variables stay in their `Env`, so there is never a way back to take. A new node type needs no
 change there. An iterator that is only started once is handed over in the middle, after 300 rounds (`Rest`, `iterate`). Methods that only calculate
 become a part of the caller (`body`, `num`, `is`): they keep their variables on the stack and change nothing else, so as soon as something is not an
-integer the real call starts from the beginning. A place that has never run is translated without knowing anything about it. It counts, and after 100
+integer the real call starts from the beginning. Expressions and
+conditions use the same way (`quick`): every value is checked and loaded once and stays in a register, the general code stands behind it. A place that has never run is translated without knowing anything about it. It counts, and after 100
 runs the whole code is translated again (`never_ran`). `RUSBY_JIT=0` switches it off, `RUSBY_JIT=1` translates at the first run. `tests/all.sh` runs everything both ways.
 
 Two things keep the processor from waiting, do not undo them:
@@ -166,6 +167,7 @@ Measured before methods became a part of the machine code.
 | `x == 'text'` in machine code, `include?`, `ints` and `pos?` without a detour, texts sorted by whole words | 2023/14 1.8 times, 2022/16 1.4 times, 2018/14 1.3 times as fast |
 | Search in texts with 32 instead of 16 bytes, what is ASCII stays ASCII after `sub` | 2024/09 1.3 times as fast |
 | Places that ran for the first time after the translation get a second one | 2024/07 1.1 times as fast, everything where part 2 uses other branches than part 1 |
+| Expressions with integers in registers (`quick`), vectors added without a detour | 2022/23 1.3 times, 2022/15 and 2019/16 1.1 times as fast |
 | Reference counters and `==` of objects in machine code | 1.3 times as fast in a loop that compares objects |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
 | `BigInt::parse` with 18 digits at once | 2019/11 from 30 s to 3 s |
@@ -177,7 +179,7 @@ Measured before methods became a part of the machine code.
 
 - Calls without `h_direct`: arguments straight into the variables of the callee, then a jump into its machine code.
 - Methods with a block as a part of the caller, and calls with a block without a new `ProcT`.
-- Remember the kind of a variable while translating, so integers are not checked again at every step.
+- Remember the kind of a variable while translating, so integers are not checked again in the next expression.
 - Fewer reference counts: a value that only moves from one variable to another does not need any.
 - `hash[key]` as machine code, over all days this is the most frequent call that leaves it (470 million).
 - `blank?`, `to_s` and other methods of `src/hot.rs` with a known receiver: straight to the function without looking at the site.
@@ -197,6 +199,7 @@ Found while comparing, none of them matters for a solution so far:
 - A method at the top level such as `def div(a, b)` hides the core method `Integer#div`.
 - `1 == object` and `list.include?(1)` never ask an own `==` of the object, only the left side is asked.
 - `"\0".inspect` shows `"\0"` instead of `"\u0000"`.
+- `2 & 0.5` calculates instead of raising a `TypeError`.
 - Entries of a `Heap` that are equal come out in another order than from `rb_heap`.
 - `rusby doc NAME | head` ends with a panic (broken pipe).
 
@@ -207,7 +210,7 @@ Found while comparing, none of them matters for a solution so far:
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`
