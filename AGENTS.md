@@ -63,7 +63,8 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - Methods that only calculate (`Code::pure`), such as `manhattan` or `overlaps?`, are done by `calc` without a call. If something else than an
   integer turns up, the call runs the normal way. Other methods use their variables again (`vars`, `keep`).
 - `each`, `times` and similar run their block without a result (`run_block`). The usual iterators over lists and ranges skip the general way (`each_fast`).
-- A text remembers its hash until it changes, so every change has to call `touch`. A hash remembers its last hit (`last`).
+- A text remembers its hash until it changes, so every change has to call `touch`. A hash remembers its last hit (`last`) and tries the entry after it
+  first while a script walks through the keys in the order in which they were added (`next`).
 - Taking elements off the front of a list only moves its start (`src/list.rs`).
 - Operators have short ways too, until a script defines one for a built-in type (`redef`).
 - `return x` and `next x` at the end of a body become plain values, guards like `next if a` become a branch (`tail` in the parser).
@@ -72,7 +73,9 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 
 The JIT (`src/jit.rs`) translates code after 300 runs. Integers, conditions, local variables, list
 entries, attributes, coordinates and jumps become machine code, every other node calls the interpreter. Blocks of the usual iterators become a part of the code around them (`block_loop`), calls of a known method skip the search (`direct_call`). Variables stay in their `Env`, so there is never a way back to take. A new node type needs no
-change there. `RUSBY_JIT=0` switches it off, `RUSBY_JIT=1` translates at the first run. `tests/all.sh` runs everything both ways.
+change there. An iterator that is only started once is handed over in the middle, after 300 rounds (`Rest`, `iterate`). Methods that only calculate
+become a part of the caller (`body`, `num`, `is`): they keep their variables on the stack and change nothing else, so as soon as something is not an
+integer the real call starts from the beginning. `RUSBY_JIT=0` switches it off, `RUSBY_JIT=1` translates at the first run. `tests/all.sh` runs everything both ways.
 
 Two things keep the processor from waiting, do not undo them:
 
@@ -88,8 +91,9 @@ single part should be faster than in Ruby.
 
 ### State
 
-December 2026: 4.2 times as fast as Ruby 4.0.10 over all years, 2.0 times as fast as Ruby with YJIT before the JIT was added
-(not measured again since). `bench.sh` in `rusby-benchmark` prints the current numbers.
+December 2026: 5.5 times as fast as Ruby 4.0.10 over all years, 2.0 times as fast as Ruby with YJIT before the JIT was added
+(not measured again since). `bench.sh` in `rusby-benchmark` prints the current numbers. All times come from a laptop (Ryzen AI Max+ PRO 395, WSL). Its clock
+changes a lot, so compare two versions in cycles (`perf stat -e cycles:u`), not in seconds.
 
 ### Where Ruby is still faster
 
@@ -99,16 +103,15 @@ December 2026: 4.2 times as fast as Ruby 4.0.10 over all years, 2.0 times as fas
 | Call with keyword arguments | 43 ns | 40 ns | 13 ns | 2024/22, `pos?` in 2023/14 |
 | Call of a small method | 14 ns | 29 ns | 11-20 ns | 2022/15, 2022/19 |
 | Recursion (`fib`) | 10 ns | 17 ns | 1 ns | |
-| Z3 | | | | 2024/13, the time is spent in the library |
-| 14 parts below 4 ms | | | | loading and the first runs before the JIT starts, the difference is mostly below 1 ms |
+| 2 parts below 1 ms | | | | 2015/08 part 2 and 2026/08 part 1, the first runs before the JIT starts |
 
-Over a minute in Ruby, just below it here: 2018/11 part 2 (sums of many list slices), 2023/22 part 2.
+Over a minute in Ruby: 2018/11 part 2 (41 s here, sums of many list slices), 2023/22 (15 s and 27 s), 2023/23 part 2 (15 s).
 
 ### Where the time goes
 
 Over all days (`tools/profile.sh`): machine code 9 %, dropping values 8 %, hash tables with hashing and comparing 8 %, calls out of
 the machine code (`h_call`, `h_hot`, `h_bin`) 10 %. The rest is spread over many core functions, none of them above 4 %.
-2015/06 waits for the memory more than half of its time, its hash has a million text keys.
+Measured before methods became a part of the machine code.
 
 ### What helped most
 
@@ -116,6 +119,11 @@ the machine code (`h_call`, `h_hot`, `h_bin`) 10 %. The rest is spread over many
 | --- | --- |
 | `Value` as two whole words, results in registers (`Raw`) | basic operations twice as fast, the processor had waited at every copy |
 | JIT | days 1.2 to 2 times as fast, `while` loops 5 times |
+| Small methods inside of the machine code | 2023/06 5.9 times, 2022/15 3.2 times as fast |
+| Next entry of a hash first | 2015/06 2.4 times as fast, it had waited for the memory more than half of its time |
+| Iterators get fast in the middle, blocks of `loop` and without parameters in the JIT | an empty round from 38 to 3 cycles, days up to 1.3 times as fast |
+| Kind and content of the entries of a list added up together | sums of slices 1.6 times as fast |
+| The kind of an object is known in the JIT from the start | 2023/22 part 1 from 38 s to 15 s, together with a short way for `==`. Attributes had taken the long way if the first machine code belonged to a class method |
 | Copied hashes share their content | 2023/23 part 1 from 18 s to 0.4 s, together with counting `keys` without a list |
 | Small methods calculated in place | 2022/15 from 24 s to 17 s |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
@@ -127,7 +135,7 @@ the machine code (`h_call`, `h_hot`, `h_bin`) 10 %. The rest is spread over many
 ### Ideas
 
 - Calls without `h_direct`: arguments straight into the variables of the callee, then a jump into its machine code.
-- Loops that run only once, such as in `part1`, never get translated as a whole. Only their blocks do.
+- `sum`, `select`, `find` and iterators over a hash as a part of the code, like `each` and `map`.
 - Keyword arguments in `call_ready`, their slots are known when the code is translated.
 - Remember the kind of a variable while translating, so integers are not checked again at every step.
 - Fewer reference counts: a value that only moves from one variable to another does not need any.
