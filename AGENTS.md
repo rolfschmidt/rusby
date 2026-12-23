@@ -77,7 +77,8 @@ The JIT (`src/jit.rs`) translates code after 300 runs. Integers, conditions, loc
 entries, attributes, coordinates and jumps become machine code, every other node calls the interpreter. Blocks of the usual iterators become a part of the code around them (`block_loop`), calls of a known method skip the search (`direct_call`). Variables stay in their `Env`, so there is never a way back to take. A new node type needs no
 change there. An iterator that is only started once is handed over in the middle, after 300 rounds (`Rest`, `iterate`). Methods that only calculate
 become a part of the caller (`body`, `num`, `is`): they keep their variables on the stack and change nothing else, so as soon as something is not an
-integer the real call starts from the beginning. `RUSBY_JIT=0` switches it off, `RUSBY_JIT=1` translates at the first run. `tests/all.sh` runs everything both ways.
+integer the real call starts from the beginning. A place that has never run is translated without knowing anything about it. It counts, and after 100
+runs the whole code is translated again (`never_ran`). `RUSBY_JIT=0` switches it off, `RUSBY_JIT=1` translates at the first run. `tests/all.sh` runs everything both ways.
 
 Two things keep the processor from waiting, do not undo them:
 
@@ -163,6 +164,8 @@ Measured before methods became a part of the machine code.
 | Build with a profile (`setup.sh`) | nearly everything 1.2 to 1.5 times as fast |
 | Sums of slices from sums from the start | 2018/11 part 2 from 33 s to 13 s |
 | `x == 'text'` in machine code, `include?`, `ints` and `pos?` without a detour, texts sorted by whole words | 2023/14 1.8 times, 2022/16 1.4 times, 2018/14 1.3 times as fast |
+| Search in texts with 32 instead of 16 bytes, what is ASCII stays ASCII after `sub` | 2024/09 1.3 times as fast |
+| Places that ran for the first time after the translation get a second one | 2024/07 1.1 times as fast, everything where part 2 uses other branches than part 1 |
 | Reference counters and `==` of objects in machine code | 1.3 times as fast in a loop that compares objects |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
 | `BigInt::parse` with 18 digits at once | 2019/11 from 30 s to 3 s |
@@ -204,7 +207,7 @@ Found while comparing, none of them matters for a solution so far:
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

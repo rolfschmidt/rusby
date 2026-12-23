@@ -428,7 +428,7 @@ impl Interp {
                 let p = match &a[0] { Regex(r) => if nm == s::index { r.at(&x, off).map(|c| c[0].unwrap().0) } else { r.all(&x).last().map(|c| c[0].unwrap().0) }, p => { let p = self.strg(Some(p))?; if nm == s::index { crate::find::find(&x[off..], &p).map(|i| i + off) } else { { let mut e = (off + p.len()).min(x.len()); while !x.is_char_boundary(e) { e -= 1; } crate::find::rfind(&x[..e], &p) } } } };
                 p.map_or(Nil, |p| Int(if t.is_ascii() { p } else { x[..p].chars().count() } as i64)) }
             s::scan => { let x = t.s.borrow().string(); let re = match &a[0] { Regex(r) => r.clone(), p => match self.regex(&crate::regex::escape(&self.strg(Some(p))?), "")? { Regex(r) => r, _ => unreachable!() } }; let mut v = vec![]; for c in re.all(&x) { let m = MatchObj { re: re.clone(), s: String::new(), c }; let g = |i: usize| m.c[i].map_or(Nil, |(p, q)| Value::str(&x[p..q])); let e = if m.c.len() > 1 { Value::arr((1..m.c.len()).map(g).collect()) } else { g(0) }; if let Some(b) = b { *self.last.borrow_mut() = Match(Rc::new(MatchObj { re: re.clone(), s: x.clone(), c: m.c.clone() })); self.call1(b, e)?; } else { v.push(e); } } if b.is_some() { r.clone() } else { Value::arr(v) } }
-            s::gsub => return st(self.gsub(&t.s.borrow().string(), a, b, true)?), s::sub => { if let ([Str(p), Str(q)], None) = (a, b) { let q = q.s.borrow(); if !q.contains('\\') { return st(crate::find::replace_first(&t.s.borrow(), &p.s.borrow(), &q)); } } return st(self.gsub(&t.s.borrow().string(), a, b, false)?) },
+            s::gsub => return st(self.gsub(&t.s.borrow().string(), a, b, true)?), s::sub => { if let ([Str(p), Str(q)], None) = (a, b) { let q = q.s.borrow(); if !q.contains('\\') { let x = crate::find::replace_first(&t.s.borrow(), &p.s.borrow(), &q); return Ok(Some(if t.is_ascii() && q.is_ascii() { Value::ascii(x) } else { Value::string(x) })); } } return st(self.gsub(&t.s.borrow().string(), a, b, false)?) },
             s::tr | s::tr_s => { let ((neg, f), (_, to)) = (tr_set(&self.strg(a.get(0))?), tr_set(&self.strg(a.get(1))?)); Value::string(t.s.borrow().chars().filter_map(|c| match f.iter().position(|x| *x == c) { Some(i) if !neg => if to.is_empty() { None } else { Some(*to.get(i).unwrap_or(to.last().unwrap())) }, None if neg => to.last().copied(), _ => Some(c) }).collect::<String>()) }
             s::delete => { let (neg, f) = tr_set(&self.strg(a.get(0))?); Value::string(t.s.borrow().chars().filter(|c| f.contains(c) == neg).collect::<String>()) }
             s::count => { let p = self.strg(a.get(0))?; let x = t.s.borrow(); if p.chars().count() > 1 { Int((0..x.len()).filter(|i| x.is_char_boundary(*i) && x[*i..].starts_with(&p)).count() as i64) } else { Int(x.matches(&p).count() as i64) } }
@@ -621,7 +621,7 @@ impl Interp {
             s::transpose => { let q = l.borrow(); let mut o: Vec<Vec<Value>> = vec![]; for x in q.iter() { let x = self.to_vec(x)?; if o.is_empty() { o = vec![Vec::with_capacity(q.len()); x.len()]; } if x.len() != o.len() { return self.err("IndexError", format!("element size differs ({} should be {})", x.len(), o.len())); } for (i, y) in x.into_iter().enumerate() { o[i].push(y); } } Value::arr(o.into_iter().map(Value::arr).collect()) }
             s::combination | s::permutation if b.is_some() => {
                 let q = l.borrow().to_vec(); let k = if a.is_empty() { q.len() } else { self.int(a.get(0))? as usize }; let b = b.unwrap(); if k > q.len() { ok!(r.clone()); }
-                if nm == s::combination { if k == 2 { for i in 0..q.len() { for j in i + 1..q.len() { if b.takes_two() { self.call(b, &[q[i].clone(), q[j].clone()])?; } else { self.call1(b, Value::arr(vec![q[i].clone(), q[j].clone()]))?; } } } ok!(r.clone()); }
+                if nm == s::combination { if k == 2 { let two = matches!(&b.body, PBody::Code(c) if c.params.plain == Some(2)) && !b.lambda; let mut env = None; for i in 0..q.len() { for j in i + 1..q.len() { if two { self.run_pair(b, &mut env, q[i].clone(), q[j].clone())?; } else { self.call1(b, Value::arr(vec![q[i].clone(), q[j].clone()]))?; } } } ok!(r.clone()); }
                     let mut ix: Vec<usize> = (0..k).collect(); loop { self.call1(b, Value::arr(ix.iter().map(|i| q[*i].clone()).collect()))?; let mut i = k; loop { if i == 0 { ok!(r.clone()); } i -= 1; if ix[i] != i + q.len() - k { break; } } ix[i] += 1; for j in i + 1..k { ix[j] = ix[j - 1] + 1; } } }
                 fn p(t: &Interp, q: &[Value], k: usize, u: &mut Vec<bool>, c: &mut Vec<Value>, b: &Rc<ProcT>) -> Res<()> { if c.len() == k { t.call1(b, Value::arr(c.clone()))?; return Ok(()); } for i in 0..q.len() { if !u[i] { u[i] = true; c.push(q[i].clone()); p(t, q, k, u, c, b)?; c.pop(); u[i] = false; } } Ok(()) }
                 p(self, &q, k, &mut vec![false; q.len()], &mut vec![], b)?; r.clone()
@@ -956,15 +956,25 @@ fn heap_key(p: &Rc<ProcT>) -> Option<bool> {
 #[inline(always)] pub fn pair(a: Value, b: Option<Value>) -> Value { match b { Some(b) => Value::arr(vec![a, b]), None => a } }
 
 fn md5(d: &[u8]) -> String {
-    const S: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
-    static K: std::sync::OnceLock<[u32; 64]> = std::sync::OnceLock::new();
-    let k = K.get_or_init(|| std::array::from_fn(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32));
-    let mut m = d.to_vec(); m.push(0x80); while m.len() % 64 != 56 { m.push(0); } m.extend(((d.len() as u64) * 8).to_le_bytes());
-    let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
-    for c in m.chunks(64) {
-        let w: [u32; 16] = std::array::from_fn(|i| u32::from_le_bytes(c[4 * i..4 * i + 4].try_into().unwrap())); let [mut a, mut b, mut cc, mut dd] = h;
-        for i in 0..64 { let (f, g) = match i / 16 { 0 => (b & cc | !b & dd, i), 1 => (dd & b | !dd & cc, (5 * i + 1) % 16), 2 => (b ^ cc ^ dd, (3 * i + 5) % 16), _ => (cc ^ (b | !dd), 7 * i % 16) }; let f = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(w[g]); a = dd; dd = cc; cc = b; b = b.wrapping_add(f.rotate_left(S[i / 16 * 4 + i % 4])); }
-        h = [h[0].wrapping_add(a), h[1].wrapping_add(b), h[2].wrapping_add(cc), h[3].wrapping_add(dd)];
-    }
-    { let mut o = String::with_capacity(32); for b in h.iter().flat_map(|x| x.to_le_bytes()) { for n in [b >> 4, b & 15] { o.push(b"0123456789abcdef"[n as usize] as char); } } o }
+    let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476]; let mut c = d.chunks_exact(64); for x in &mut c { md5_block(&mut h, x.try_into().unwrap()); }
+    let r = c.remainder(); let mut e = [0u8; 128]; e[..r.len()].copy_from_slice(r); e[r.len()] = 0x80; let n = if r.len() < 56 { 64 } else { 128 }; e[n - 8..n].copy_from_slice(&((d.len() as u64) * 8).to_le_bytes());
+    for x in e[..n].chunks_exact(64) { md5_block(&mut h, x.try_into().unwrap()); }
+    let mut o = [0u8; 32]; for (i, b) in h.iter().flat_map(|x| x.to_le_bytes()).enumerate() { o[i * 2] = b"0123456789abcdef"[(b >> 4) as usize]; o[i * 2 + 1] = b"0123456789abcdef"[(b & 15) as usize]; }
+    o.iter().map(|b| *b as char).collect()
+}
+const MD5_K: [u32; 64] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1, 0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391];
+#[inline(never)] fn md5_block(h: &mut [u32; 4], x: &[u8; 64]) {
+    let w: [u32; 16] = std::array::from_fn(|i| u32::from_le_bytes([x[4 * i], x[4 * i + 1], x[4 * i + 2], x[4 * i + 3]])); let [mut a, mut b, mut c, mut d] = *h;
+    macro_rules! four { ($f:expr, $i:expr, $m:expr, $n:expr, $s:expr) => {
+        a = b.wrapping_add(a.wrapping_add($f(b, c, d)).wrapping_add(MD5_K[$i]).wrapping_add(w[($i * $m + $n) % 16]).rotate_left($s[0])); d = a.wrapping_add(d.wrapping_add($f(a, b, c)).wrapping_add(MD5_K[$i + 1]).wrapping_add(w[(($i + 1) * $m + $n) % 16]).rotate_left($s[1]));
+        c = d.wrapping_add(c.wrapping_add($f(d, a, b)).wrapping_add(MD5_K[$i + 2]).wrapping_add(w[(($i + 2) * $m + $n) % 16]).rotate_left($s[2])); b = c.wrapping_add(b.wrapping_add($f(c, d, a)).wrapping_add(MD5_K[$i + 3]).wrapping_add(w[(($i + 3) * $m + $n) % 16]).rotate_left($s[3]));
+    } }
+    macro_rules! round { ($f:expr, $i:expr, $m:expr, $n:expr, $s:expr) => { four!($f, $i, $m, $n, $s); four!($f, $i + 4, $m, $n, $s); four!($f, $i + 8, $m, $n, $s); four!($f, $i + 12, $m, $n, $s); } }
+    round!(|x: u32, y: u32, z: u32| z ^ (x & (y ^ z)), 0, 1, 0, [7u32, 12, 17, 22]); round!(|x: u32, y: u32, z: u32| y ^ (z & (x ^ y)), 16, 5, 1, [5u32, 9, 14, 20]);
+    round!(|x: u32, y: u32, z: u32| x ^ y ^ z, 32, 3, 5, [4u32, 11, 16, 23]); round!(|x: u32, y: u32, z: u32| y ^ (x | !z), 48, 7, 0, [6u32, 10, 15, 21]);
+    *h = [h[0].wrapping_add(a), h[1].wrapping_add(b), h[2].wrapping_add(c), h[3].wrapping_add(d)];
 }

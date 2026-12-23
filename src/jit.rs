@@ -18,7 +18,8 @@ use std::rc::Rc;
 
 /// How often a piece of code ran, and its machine code: 0 for not yet, 1 for not worth it.
 #[derive(Default)]
-pub struct Unit { runs: Cell<u32>, code: Cell<usize> }
+pub struct Unit { runs: Cell<u32>, code: Cell<usize>, /// how often it was translated again
+    again: Cell<u8> }
 pub type Fun = extern "C" fn(&Interp, &Rc<Env>, &Rc<Frame>) -> Two;
 #[repr(C)] #[derive(Clone, Copy)] pub struct Two(u64, u64);
 #[inline(always)] pub fn res(t: Two) -> Res { unsafe { std::mem::transmute(t) } }
@@ -32,17 +33,17 @@ pub fn limit() -> u32 { match std::env::var("RUSBY_JIT").as_deref() { Ok("0") =>
 impl Unit {
     #[inline(always)] pub fn ready(&self) -> bool { self.code.get() > 1 }
     /// Counts a run that did not come here. True if the next `get` translates it.
-    pub fn soon(&self, it: &Interp) -> bool { if self.code.get() != 0 { return false; } let r = self.runs.get() + 1; self.runs.set(r); r + 1 >= it.jit.get() }
+    pub fn soon(&self, it: &Interp) -> bool { if self.code.get() != 0 { return false; } let r = self.runs.get().saturating_add(1); self.runs.set(r); r.saturating_add(1) >= it.jit.get() }
     /// The machine code, if there is some. Counts the call and compiles when it is time.
     #[inline(always)] pub fn get(&self, it: &Interp, n: &Node, kind: Kind, void: bool, me: &Value) -> Option<Fun> {
         let c = self.code.get(); if c > 1 { return Some(unsafe { std::mem::transmute::<usize, Fun>(c) }); }
         if c == 1 { return None; }
-        let r = self.runs.get() + 1; self.runs.set(r); if r < it.jit.get() { return None; }
+        let r = self.runs.get().saturating_add(1); self.runs.set(r); if r < it.jit.get() { return None; }
         self.build(it, n, kind, void, me)
     }
     #[inline(never)] fn build(&self, it: &Interp, n: &Node, kind: Kind, void: bool, me: &Value) -> Option<Fun> {
         self.code.set(1); if it.redef.get() { return None; }
-        let c = compile(it, n, kind, void, me)?; self.code.set(c); Some(unsafe { std::mem::transmute::<usize, Fun>(c) })
+        let c = compile(it, n, kind, void, me, if kind != Kind::Loop && self.again.get() < 20 { Some(self) } else { None })?; self.code.set(c); Some(unsafe { std::mem::transmute::<usize, Fun>(c) })
     }
 }
 
@@ -58,7 +59,7 @@ impl Rest {
         if !self.ready(it, name, kind) {
             if self.tries.get() > 3 || it.redef.get() || b.nslots > 24 || !match name.0 { s::each_with_index => b.params.plain == Some(2), s::loop_ => b.params.plain == Some(0), _ => b.params.plain.map_or(false, |n| n <= 8) } { return None; }
             self.tries.set(self.tries.get() + 1);
-            self.code.set(assemble(it, Kind::Loop, false, me, |j| j.iterate(b, name.0, kind, false, None))?); self.key.set((name.0, it.ver.get(), kind));
+            self.code.set(assemble(it, Kind::Loop, false, me, |j| j.iterate(b, name.0, kind, false, None), None)?); self.key.set((name.0, it.ver.get(), kind));
         }
         Some(unsafe { std::mem::transmute::<usize, Fun>(self.code.get()) })
     }
@@ -225,8 +226,10 @@ extern "C" fn h_attr(it: &Interp, n: &Node, l: &Value, site: &Site) -> Two {
 /// A call with keywords, receiver and values are ready.
 extern "C" fn h_kw(it: &Interp, n: &Node, fr: &Rc<Frame>, l: Option<&Value>, a: *mut Value, env: &Rc<Env>) -> Two { let N::Call(c) = &n.k else { unreachable!() }; let r = it.kw_vals(c, n.line, env, fr, l.unwrap_or(&fr.self_), unsafe { std::slice::from_raw_parts_mut(a, kw_count(c)) }); if r.is_err() { it.mark_err(n, &r); } two(r) }
 fn kw_count(c: &Call) -> usize { match c.args.last() { Some(Node { k: N::Kwargs(k), .. }) => c.args.len() - 1 + k.len(), _ => 0 } }
-/// `part2?` as long as `self` has the class for which it was looked up.
-extern "C" fn h_part2(it: &Interp, fr: &Rc<Frame>, key: u64) -> Two { if it.key_of(&fr.self_) as u64 == key { two(Ok(Bool(it.part2.get()))) } else { Two(0, 0) } }
+/// `part2?` as long as nobody defines a method with this name.
+extern "C" fn h_part2(it: &Interp, fr: &Rc<Frame>, site: &Site) -> Two { if it.core_only(&fr.self_, Id(s::part2_q), site) { two(Ok(Bool(it.part2.get()))) } else { Two(0, 0) } }
+/// The next run translates the code again. This one goes on with the old code, which stays where it is.
+extern "C" fn h_again(u: &Unit) { if u.code.get() > 1 { u.again.set(u.again.get() + 1); u.code.set(0); u.runs.set(u32::MAX - 1); } }
 extern "C" fn h_when(it: &Interp, pat: &Value, v: &Value) -> Two { two(it.case_eq(pat, v).map(Bool)) }
 extern "C" fn h_assign(to: &mut Value, t: u64, p: u64) { to.assign(unsafe { val(t, p) }) }
 extern "C" fn h_drop(t: u64, p: u64) { unsafe { val(t, p) }.discard() }
@@ -264,7 +267,7 @@ struct Block { next: L, brk: L, live: usize, want: bool, /// `break` is not for 
     rest: bool }
 /// The receiver of a known call: an object of this class, or exactly this class.
 enum Me { Class(u32), Is(usize) }
-struct Jit { a: Asm, live: usize, max: usize, native: usize, errs: Vec<HashMap<usize, L>>, loops: Vec<Loop>, blocks: Vec<Block>, exit: L, kind: Kind, void: bool, err: i32, y: Lay, it: *const Interp, me: Option<Rc<ObjT>>, /// pointer and number of the class if the code belongs to a method of a class itself
+struct Jit { a: Asm, live: usize, max: usize, native: usize, errs: Vec<HashMap<usize, L>>, loops: Vec<Loop>, blocks: Vec<Block>, exit: L, kind: Kind, void: bool, unit: Option<*const Unit>, err: i32, y: Lay, it: *const Interp, me: Option<Rc<ObjT>>, /// pointer and number of the class if the code belongs to a method of a class itself
     owner: Option<(usize, u32)> }
 enum Arg { Slot(usize), Var(u16, u16), Fix(P) }
 /// Where a value is that a small method works with: in a slot, in a variable of the code around it, or `self`.
@@ -274,11 +277,12 @@ struct Calc { me: Place, class: u32, seen: Option<Rc<ObjT>>, vars: Vec<Place>, d
 /// Does it give a new value to this variable?
 fn writes(n: &Node, i: u16) -> bool { match &n.k { N::LAsgn(0, j, v) => *j == i || writes(v, i), N::OpAsgn(b, _) => writes(&b.0, i), N::If(b) => writes(&b.1, i) || writes(&b.2, i), N::Seq(l) => l.iter().any(|x| writes(x, i)), _ => false } }
 
-fn compile(it: &Interp, n: &Node, kind: Kind, void: bool, me: &Value) -> Option<usize> { assemble(it, kind, void, me, |j| if void { j.stmt(n); j.nil(); } else { j.expr(n); }) }
-fn assemble(it: &Interp, kind: Kind, void: bool, me: &Value, body: impl FnOnce(&mut Jit)) -> Option<usize> {
+/// `unit` is where the code belongs to, if it can be exchanged later.
+fn compile(it: &Interp, n: &Node, kind: Kind, void: bool, me: &Value, unit: Option<&Unit>) -> Option<usize> { assemble(it, kind, void, me, |j| if void { j.stmt(n); j.nil(); } else { j.expr(n); }, unit) }
+fn assemble(it: &Interp, kind: Kind, void: bool, me: &Value, body: impl FnOnce(&mut Jit), unit: Option<&Unit>) -> Option<usize> {
     let err = { let t = two(Err(Box::new(Ctrl::Redo))); let k = t.0; drop(res(t)); k as i32 };
     let mut a = Asm::default(); let exit = a.label();
-    let mut j = Jit { a, live: 0, max: 0, native: 0, errs: vec![HashMap::new()], loops: vec![], blocks: vec![], exit, kind, void, err, y: lay(it), it, me: if let Obj(o) = me { Some(o.clone()) } else { None }, owner: if let Class(c) = me { Some((unsafe { *(me as *const Value as *const usize).add(1) }, c.id)) } else { None } };
+    let mut j = Jit { a, live: 0, max: 0, native: 0, errs: vec![HashMap::new()], loops: vec![], blocks: vec![], exit, kind, void, unit: unit.map(|u| u as *const Unit), err, y: lay(it), it, me: if let Obj(o) = me { Some(o.clone()) } else { None }, owner: if let Class(c) = me { Some((unsafe { *(me as *const Value as *const usize).add(1) }, c.id)) } else { None } };
     j.a.b.extend([0x55, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57]); // push rbp rbx r12 r13 r14 r15
     j.a.b.extend([0x48, 0x81, 0xec]); let frame = j.a.b.len(); j.a.i32(0);
     j.a.mov(RBX, RDI); j.a.mov(R12, RSI); j.a.mov(R13, RDX);
@@ -329,7 +333,14 @@ impl Jit {
     }
     /// A copy of a value needs one more reference.
     fn count(&mut self) { let l = self.a.label(); self.a.cmp_imm(RAX, PLAIN); self.a.jcc(JBE, l); self.a.rm(0xff, 0, RDX, 0); self.a.bind(l); }
+    /// Nothing is known about a place that has not run yet, so its code is the general one. It counts how often it runs after all, then the
+    /// whole code is translated again with what is known by then.
+    fn never_ran(&mut self) {
+        let Some(u) = self.unit else { return }; let left: &'static Cell<u32> = Box::leak(Box::new(Cell::new(if unsafe { &*self.it }.jit.get() == 1 { 2 } else { 100 })));
+        let ok = self.a.label(); self.a.imm(RAX, left.as_ptr() as i64); self.a.b.extend([0x83, 0x28, 0x01]); self.a.jcc(JNE, ok); self.a.imm(RDI, u as i64); self.a.call(h_again as extern "C" fn(&Unit) as usize); self.a.bind(ok); // sub dword [rax], 1
+    }
     fn expr(&mut self, n: &Node) {
+        match &n.k { N::Call(c) if c.site.key.get().1 == 0 => self.never_ran(), N::Const(None, _, ver, _) if ver.get() == 0 => self.never_ran(), _ => {} }
         match &n.k {
             N::Call(c) if self.can_inline(c) => self.block_loop(n, c, false),
             N::Call(c) if self.direct(c).is_some() => { let (m, class) = self.direct(c).unwrap(); self.direct_call(n, c, m, class); }
@@ -435,9 +446,9 @@ impl Jit {
                 self.a.lea(R8, RSP, slot(first)); self.a.mov(R9, R12); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.mov(RDX, R13);
                 self.a.call(f!(h_kw, (&Interp, &Node, &Rc<Frame>, Option<&Value>, *mut Value, &Rc<Env>))); self.live = first; if let Some(l) = l { self.release(&[l]); } self.check();
             }
-            N::Call(c) if c.name.0 == s::part2_q && c.recv.is_none() && c.args.is_empty() && matches!(c.blk, BlockArg::None) && c.site.core.get() && c.site.key.get().1 == unsafe { &*self.it }.ver.get() => {
-                self.native += 1; let (long, end) = (self.a.label(), self.a.label()); self.a.cmp_mem32(RBX, Interp::VER as i32, c.site.key.get().1); self.a.jcc(JNE, long);
-                self.a.mov(RDI, RBX); self.a.mov(RSI, R13); self.a.imm(RDX, c.site.key.get().0 as i64); self.a.call(f!(h_part2, (&Interp, &Rc<Frame>, u64))); self.a.cmp_imm(RAX, BOOL); self.a.jcc(JE, end); self.a.bind(long); self.other(n, false); self.a.bind(end);
+            N::Call(c) if c.name.0 == s::part2_q && c.recv.is_none() && c.args.is_empty() && matches!(c.blk, BlockArg::None) => {
+                self.native += 1; let end = self.a.label();
+                self.a.mov(RDI, RBX); self.a.mov(RSI, R13); self.a.imm(RDX, &c.site as *const Site as i64); self.a.call(f!(h_part2, (&Interp, &Rc<Frame>, &Site))); self.a.cmp_imm(RAX, BOOL); self.a.jcc(JE, end); self.other(n, false); self.a.bind(end);
             }
             N::DStr(l) if l.iter().filter(|x| !matches!(x.k, N::Str(..))).count() <= 8 => {
                 self.native += 1; let first = self.live; for x in l { if !matches!(x.k, N::Str(..)) { self.expr(x); self.push(); } } self.live = first;

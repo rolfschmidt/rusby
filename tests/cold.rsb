@@ -1,0 +1,49 @@
+# compared with Ruby: code whose places run for the first time long after it was translated
+class Late
+  attr_accessor :v
+  LIMIT = 7
+  def initialize(v); @v = v; end
+  def twice(a) = a * 2
+  def step(i, mode)
+    return twice(i) + v if mode == 0
+    return w = LIMIT + i if mode == 1
+    x = [i, v].max
+    x += twice(x) if mode == 3
+    y = mode > 3 ? Late.new(x).twice(i) : self.v
+    x + y + (mode == 5 ? helper(i) { |q| q + v } : 0)
+  end
+  def helper(i) = yield(i) - 1
+end
+out = []
+l = Late.new(3)
+[0, 1, 2, 3, 4, 5, 0, 5].each { |m| s = 0; 3000.times { |i| s += l.step(i, m) }; out << s }
+p out
+def calc(nums, sum = 0, goal, more)
+  return sum == goal if nums.empty?
+  n = nums.shift
+  calc(nums.dup, sum + n, goal, more) || calc(nums.dup, sum * n, goal, more) || (more && calc(nums.dup, "#{sum}#{n}".to_i, goal, more))
+end
+p (1..400).count { |g| calc([1, 2, 3, 4, 2], g, false) }, (1..400).count { |g| calc([1, 2, 3, 4, 2], g, true) }
+def fact(n, kind) = n < 2 ? (kind == :x ? [1].sum : 1) : n * fact(n - 1, kind)
+s = 0
+2500.times { |i| s += fact(5, :y) }
+2500.times { |i| s += fact(5, :x) }
+60_000.times { |i| s += fact(3, i > 50_000 ? :x : :y) }
+p s
+def part(k) = part2? ? k * 2 : k
+def part2? = $two
+$two = false
+s = 0
+3000.times { |i| $two = true if i == 2000; s += part(i) }
+p s
+# texts, md5, pairs
+require 'digest'
+p [0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 128, 200].map { |n| Digest::MD5.hexdigest('a' * n) }, Digest::MD5.hexdigest('äöü'), Digest::MD5.hexdigest('abcdef609043')
+t = ('ab.' * 40) + 'needle' + ('cd-' * 50)
+p t.index('needle'), t.rindex('needle'), t.index('-cd'), t.rindex('b.a'), t.index('zz'), t.index('cd-', 130), t.rindex('ab.', 70), t.sub('needle', 'é').index('cd'), t.sub('needle', 'x').size, t.sub('b.', '').index('a')
+p (0..70).map { |n| x = ('.' * n) + 'ab' + ('.' * (70 - n)); [x.index('ab'), x.rindex('ab')] }.uniq.size, (0..70).all? { |n| ('.' * n + 'ab' + '.' * 40).index('ab') == n }, (0..70).all? { |n| ('.' * 40 + 'ab' + '.' * n).rindex('ab') == 40 }
+f = []
+(1..5).to_a.combination(2) { |a, b| c = a * b; f << -> { c += 1 } if c > 11; next if a == 2; f << [a, b] }
+p f.map { |x| x.is_a?(Array) ? x : [x.call, x.call] }
+r = (1..60).to_a.combination(2).each { |a, b| break [a, b] if a * b == 1500 }
+p r, (1..40).to_a.combination(2).each { |a, b| a = 9 }.class, [3, 1, 2].combination(2).map { |a, b| a - b }, (1..30).to_a.combination(2).count { |a, b| (a + b) % 7 == 0 }

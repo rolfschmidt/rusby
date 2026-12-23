@@ -290,6 +290,12 @@ impl Interp {
         env.set(0, a);
         to_raw(self.block_body::<VOID>(p, c, env))
     }
+    /// Runs a block with exactly two parameters whose result nobody needs. `env` keeps its variables for the next round.
+    #[inline] pub fn run_pair(&self, p: &Rc<ProcT>, env: &mut Option<Rc<Env>>, a: Value, b: Value) -> Res<()> {
+        let PBody::Code(c) = &p.body else { unreachable!() };
+        match env { Some(e) if Rc::strong_count(e) == 1 => e.reset_from(2), _ => *env = Some(Env::new(c.nslots, p.env.clone())) }
+        let e = env.as_ref().unwrap(); e.set(0, a); e.set(1, b); self.block_run::<true>(p, c, e).map(|v| v.discard())
+    }
     /// Hands over an element of an iteration; hash entries arrive as key and value.
     #[inline] pub fn call_item(&self, p: &Rc<ProcT>, a: Value, b: Option<Value>) -> Res {
         match b { None => self.call1(p, a), Some(b) => if p.takes_two() { self.call(p, &[a, b]) } else if let PBody::Native(_) = p.body { self.call(p, &[a, b]) } else { self.call1(p, Value::arr(vec![a, b])) } }
