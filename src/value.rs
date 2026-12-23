@@ -251,6 +251,8 @@ impl Table {
         self.find(k).map(|x| x.0)
     }
     #[inline] pub fn get(&self, k: &Value) -> Option<&Value> { self.entry(k).map(|i| &self.e[i].as_ref().unwrap().1) }
+    /// Position in `e`, for somebody who remembers it.
+    pub fn place(&self, k: &Value) -> Option<usize> { self.entry(k) }
     pub fn has(&self, k: &Value) -> bool { self.entry(k).is_some() }
     pub fn insert(&mut self, k: Value, v: Value) -> bool {
         if let Some(i) = self.entry(&k) { self.e[i].as_mut().unwrap().1 = v; return false; }
@@ -365,7 +367,7 @@ fn copy_to(l: &[Value], v: &mut Vec<Value>) {
 /// Are all entries equal? The common kinds right here.
 pub fn same_list(a: &[Value], b: &[Value]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|(x, y)| match (x, y) { (Int(x), Int(y)) => x == y, (Str(x), Str(y)) => same_str(x, y), (Vec2(x), Vec2(y)) => same_vec(x, y), _ => x == y }) }
 /// Keys are equal like in `eql?`, the common kinds first.
-#[inline(always)] fn same_key(a: &Value, b: &Value) -> bool {
+#[inline(always)] pub fn same_key(a: &Value, b: &Value) -> bool {
     match (a, b) { (Int(x), Int(y)) => x == y, (Sym(x), Sym(y)) => x == y, (Str(x), Str(y)) => same_str(x, y), (Vec2(x), Vec2(y)) => same_vec(x, y), (Int(_), Sym(_) | Str(_) | Vec2(_)) | (Sym(_) | Str(_) | Vec2(_), Int(_)) => false, _ => a == b }
 }
 impl Clone for Table {

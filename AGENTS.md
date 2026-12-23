@@ -71,6 +71,8 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - Operators have short ways too, until a script defines one for a built-in type (`redef`).
 - `return x` and `next x` at the end of a body become plain values, guards like `next if a` become a branch (`tail` in the parser).
 - A method without blocks reuses its call frame, arguments go straight into its variables.
+- `number.to_s[-1]` and `number.to_s(2)[-16..]` make a text only of the digits that are asked for (`h_digit`).
+- `hash[:name]` and `hash['name']` remember at every place in the script where the key was the last time (`h_key`).
 - `shortest_path` copies the path only for a `skip_on` that reads `path` or `seen`.
 
 The JIT (`src/jit.rs`) translates code after 300 runs. Integers, conditions, local variables, list
@@ -176,6 +178,7 @@ Measured before methods became a part of the machine code.
 | Integer keys of a hash by position, attributes that hold objects and variables of a class in machine code | 2017/25 and 2018/09 1.3 times as fast |
 | `join` without a copy of the list, `text.chars.ints` without a text for every digit, short texts searched without preparation, `x.name \|\|= v` in machine code | 2015/11 1.7 times, 2018/14 1.4 times, 2019/13 1.3 times as fast |
 | Variables of blocks far outside looked up once per loop, `list[i][j]` without a reference for the list in between | 2015/15 1.4 times, 2022/14 1.3 times, 2023/14 1.2 times as fast |
+| Digits of a number without the whole text, fixed keys of a hash remembered per place, `sort_by`, `min_by`, `max_by`, `group_by` and `uniq` keep the variables of their block (`item`) | 2017/15 1.9 times as fast, small loops 1.7 to 4 times |
 | Methods started straight from machine code | 2024/07 and 2022/24 1.1 times as fast |
 | Reference counters and `==` of objects in machine code | 1.3 times as fast in a loop that compares objects |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
@@ -199,7 +202,7 @@ the 342 parts take 80 % of the time. Several of them mostly wait for the memory 
 - Methods with a block as a part of the caller, and calls with a block without a new `ProcT`.
 - Remember the kind of a variable while translating, so integers are not checked again in the next expression.
 - Iterators such as `each_slice`, `each_cons`, `sort_by` and `map.with_index` as a part of the code.
-- `hash[key]` with a literal key: remember the position at the call site, records of the same shape have it at the same place.
+- `hash[:name] = v` could remember the position like `hash[:name]` does.
 - `BigInt::parse` for thousands of digits, it is quadratic (2019/11).
 
 ### How to measure
@@ -222,6 +225,8 @@ Found while comparing, none of them matters for a solution so far:
 - `Comparable === 3` and `Enumerable === []` are false.
 - `"#{5}"` and `[5].join` do not ask an own `Integer#to_s`.
 - Endless recursion raises a `StandardError`, there is no `SystemStackError`.
+- Sorting integers never asks an own `Integer#<=>`.
+- Core methods ignore arguments that are too many, `'x'.to_s(2)` raises no error.
 - `2 & 0.5` calculates instead of raising a `TypeError`.
 - Entries of a `Heap` that are equal come out in another order than from `rb_heap`.
 - `rusby doc NAME | head` ends with a panic (broken pipe).
@@ -233,7 +238,7 @@ Found while comparing, none of them matters for a solution so far:
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt`, `keys.txt`, `joins.txt`, `nested.txt`, `direct.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt`, `hot.txt`, `cold.txt`, `numbers.txt`, `cases.txt`, `keys.txt`, `joins.txt`, `nested.txt`, `direct.txt`, `digits.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

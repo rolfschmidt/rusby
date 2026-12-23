@@ -36,7 +36,7 @@ pub fn to_i(s: &str, base: u32) -> Option<i64> {
 #[inline] fn char_text(c: char) -> Value { let mut b = [0; 4]; let v: &str = c.encode_utf8(&mut b); if v.len() == 1 { Value::ascii(v) } else { Value::str(v) } }
 pub fn push_int(o: &mut String, i: i64) { digits(i, |t| crate::text::add(o, t)) }
 pub fn int_text(i: i64) -> Value { digits(i, |t| Value::ascii(t)) }
-fn digits<T>(i: i64, f: impl FnOnce(&str) -> T) -> T {
+pub fn digits<T>(i: i64, f: impl FnOnce(&str) -> T) -> T {
     const D: [u8; 200] = { let mut d = [0; 200]; let mut i = 0; while i < 100 { d[i * 2] = b'0' + (i / 10) as u8; d[i * 2 + 1] = b'0' + (i % 10) as u8; i += 1; } d };
     let mut b = [0u8; 20]; let mut p = 20; let mut m = i.unsigned_abs();
     while m >= 100 { let r = (m % 100) as usize * 2; m /= 100; p -= 2; b[p] = D[r]; b[p + 1] = D[r + 1]; }
@@ -46,7 +46,7 @@ fn digits<T>(i: i64, f: impl FnOnce(&str) -> T) -> T {
 }
 pub fn radix_text(n: i64, b: i64) -> Value { radix_as(n, b, |t| Value::ascii(t)) }
 fn radix(n: i64, b: i64) -> String { radix_as(n, b, |t| t.to_string()) }
-#[inline(always)] fn radix_as<T>(n: i64, b: i64, f: impl FnOnce(&str) -> T) -> T {
+#[inline(always)] pub fn radix_as<T>(n: i64, b: i64, f: impl FnOnce(&str) -> T) -> T {
     if n == 0 { return f("0"); }
     let (mut m, b, mut o, mut p) = (n.unsigned_abs(), b as u64, [0u8; 65], 65);
     if b == 2 {
@@ -189,7 +189,9 @@ impl Interp {
         l.sort_by(|x, y| { if e.is_some() { return Ordering::Equal; } let r = match b { Some(b) => self.call(b, &[x.clone(), y.clone()]).and_then(|v| self.cmp(&v, &Int(0))), None => self.cmp(x, y) }; r.unwrap_or_else(|x| { e = Some(x); Ordering::Equal }) });
         match e { Some(e) => Err(e), None => Ok(()) }
     }
-    fn sort_keyed(&self, l: &mut Vec<(Value, Value)>) -> Res<()> { let mut e = None; l.sort_by(|x, y| { if e.is_some() { return Ordering::Equal; } self.cmp(&x.0, &y.0).unwrap_or_else(|x| { e = Some(x); Ordering::Equal }) }); match e { Some(e) => Err(e), None => Ok(()) } }
+    fn sort_keyed(&self, l: &mut Vec<(Value, Value)>) -> Res<()> {
+        if !self.redef.get() && l.iter().all(|x| matches!(x.0, Int(_))) { l.sort_by_key(|x| if let Int(i) = x.0 { i } else { 0 }); return Ok(()); }
+        let mut e = None; l.sort_by(|x, y| { if e.is_some() { return Ordering::Equal; } self.cmp(&x.0, &y.0).unwrap_or_else(|x| { e = Some(x); Ordering::Equal }) }); match e { Some(e) => Err(e), None => Ok(()) } }
     /// Independent copy of everything, also of objects inside of objects (`ddup`, `Marshal`).
     pub fn copy(&self, v: &Value, done: &mut FxMap<usize, Value>) -> Value {
         match v {
@@ -560,15 +562,22 @@ impl Interp {
                 if nm == s::minmax { Value::arr(vec![pick(false)?, pick(true)?]) } else { pick(nm == s::max || nm == s::maximum)? }
             }
             s::min_by | s::max_by | s::sort_by | s::minmax_by => {
-                let b = self.need(b)?; let mut l = vec![]; each!(x, y, { l.push((self.call_item(b, x.clone(), y.clone())?, pair(x, y))); Ok(true) });
-                if nm == s::sort_by || !a.is_empty() || nm == s::minmax_by { self.sort_keyed(&mut l)?; if nm == s::max_by { l.reverse(); } if nm == s::minmax_by { ok!(Value::arr(vec![l.first().map_or(Nil, |x| x.1.clone()), l.last().map_or(Nil, |x| x.1.clone())])); } if let Some(Int(c)) = a.get(0) { l.truncate(*c as usize); } ok!(Value::arr(l.into_iter().map(|x| x.1).collect())); }
-                let mut o: Option<(Value, Value)> = None; for x in l { let t = match &o { None => true, Some(p) => { let c = self.cmp(&x.0, &p.0)?; if nm == s::max_by { c.is_gt() } else { c.is_lt() } } }; if t { o = Some(x); } } o.map_or(Nil, |x| x.1)
+                let b = self.need(b)?; let mut env = None;
+                if a.is_empty() && (nm == s::min_by || nm == s::max_by) {
+                    let (mx, own) = (nm == s::max_by, self.redef.get()); let mut o: Option<(Value, Value)> = None;
+                    each!(x, y, { let k = self.item(b, &mut env, x.clone(), y.clone())?;
+                        let t = match &o { None => true, Some(p) => match (&k, &p.0) { (Int(i), Int(j)) if !own => if mx { i > j } else { i < j }, _ => { let c = self.cmp(&k, &p.0)?; if mx { c.is_gt() } else { c.is_lt() } } } };
+                        if t { o = Some((k, pair(x, y))); } Ok(true) });
+                    ok!(o.map_or(Nil, |x| x.1));
+                }
+                let mut l = vec![]; each!(x, y, { l.push((self.item(b, &mut env, x.clone(), y.clone())?, pair(x, y))); Ok(true) });
+                { self.sort_keyed(&mut l)?; if nm == s::max_by { l.reverse(); } if nm == s::minmax_by { ok!(Value::arr(vec![l.first().map_or(Nil, |x| x.1.clone()), l.last().map_or(Nil, |x| x.1.clone())])); } if let Some(Int(c)) = a.get(0) { l.truncate(*c as usize); } ok!(Value::arr(l.into_iter().map(|x| x.1).collect())); }
             }
             s::sort => { let mut l = self.to_vec(r)?; self.sort(&mut l, b)?; Value::arr(l) }
-            s::group_by => { let b = b.unwrap(); let mut m = OMap::default(); each!(x, y, { let g = self.call_item(b, x.clone(), y.clone())?; let v = pair(x, y); if let Some(Arr(l)) = m.get(&g) { l.borrow_mut().push(v); } else { m.insert(g, Value::arr(vec![v])); } Ok(true) }); Value::hash(m) }
+            s::group_by => { let b = b.unwrap(); let mut env = None; let mut m = OMap::default(); each!(x, y, { let g = self.item(b, &mut env, x.clone(), y.clone())?; let v = pair(x, y); if let Some(Arr(l)) = m.get(&g) { l.borrow_mut().push(v); } else { m.insert(g, Value::arr(vec![v])); } Ok(true) }); Value::hash(m) }
             s::index_by => { let b = self.need(b)?; let mut m = OMap::default(); each!(x, y, { m.insert(self.call_item(b, x.clone(), y.clone())?, pair(x, y)); Ok(true) }); Value::hash(m) } s::index_with => { let mut m = OMap::default(); each!(x, y, { let v = match b { Some(b) => self.call_item(b, x.clone(), y.clone())?, None => a.get(0).cloned().unwrap_or(Nil) }; m.insert(pair(x, y), v); Ok(true) }); Value::hash(m) }
             s::tally => { let mut m = OMap::default(); each!(x, y, { let x = pair(x, y); let c = if let Some(Int(c)) = m.get(&x) { *c } else { 0 }; m.insert(x, Int(c + 1)); Ok(true) }); Value::hash(m) }
-            s::uniq => { let mut m = OMap::default(); let mut o = vec![]; each!(x, y, { let g = match b { Some(b) => self.call_item(b, x.clone(), y.clone())?, None => pair(x.clone(), y.clone()) }; if !m.has(&g) { m.insert(g, Nil); o.push(pair(x, y)); } Ok(true) }); Value::arr(o) }
+            s::uniq => { let mut env = None; let mut m = OMap::default(); let mut o = vec![]; each!(x, y, { let g = match b { Some(b) => self.item(b, &mut env, x.clone(), y.clone())?, None => pair(x.clone(), y.clone()) }; if !m.has(&g) { m.insert(g, Nil); o.push(pair(x, y)); } Ok(true) }); Value::arr(o) }
             s::to_h => { let mut m = OMap::default(); each!(x, y, { let v = match b { Some(b) => match y { Some(y) => self.call(b, &[x, y])?, None => self.call1(b, x)? }, None => if let Some(d) = a.get(0) { Value::arr(vec![pair(x, y), d.clone()]) } else { pair(x, y) } }; match &v { Arr(l) if l.borrow().len() == 2 => { let l = l.borrow(); m.insert(l[0].clone(), l[1].clone()); } _ => return self.err("TypeError", "to_h expects pairs") } Ok(true) }); Value::hash(m) }
             s::first => match a.get(0) { None => { let mut o = Nil; each!(x, y, { o = pair(x, y); Ok(false) }); o } Some(c) => { let c = self.int(Some(c))? as usize; let mut o = vec![]; if c > 0 { each!(x, y, { o.push(pair(x, y)); Ok(o.len() < c) }); } Value::arr(o) } },
             s::take => return self.enumer(r, Sym2(s::first), a, b), s::drop => Value::arr(self.to_vec(r)?.into_iter().skip(self.int(a.get(0))? as usize).collect()),

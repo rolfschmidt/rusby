@@ -165,6 +165,30 @@ extern "C" fn h_char(it: &Interp, n: &Node, l: &Value, k: &Value) -> Two {
     } }
     it.mark(n); let l = l.clone(); two(it.send(&l, c.name, &[], None).and_then(|x| it.index(&x, k.clone(), site)))
 }
+/// `number.to_s[i]`, `number.to_s(2)[-16..]`: only the digits that are asked for become a text. Without `k` it is a range of literals.
+extern "C" fn h_digit(it: &Interp, n: &Node, l: &Value, k: Option<&Value>) -> Two {
+    let N::Idx(b, site) = &n.k else { unreachable!() }; let N::Call(c) = &b.0.k else { unreachable!() };
+    let end = |x: &Option<Box<Node>>| if let Some(Node { k: N::Lit(v), .. }) = x.as_deref() { Value::clone(v) } else { Nil };
+    let q = if let N::Range(x, y, open) = &b.1.k { (end(x), end(y), *open) } else { (Nil, Nil, false) };
+    let base = match c.args.first() { Some(Node { k: N::Lit(v), .. }) => Value::clone(v), _ => Int(10) };
+    if !it.redef.get() && it.core_only(l, c.name, &c.site) { if let (Int(x), Int(base @ 2..=36)) = (l, &base) {
+        let cut = |t: &str| -> Option<Value> { let w = t.len() as i64; Some(match k {
+            Some(Int(i)) => { let i = if *i < 0 { *i + w } else { *i }; if i < 0 || i >= w { Nil } else { Value::ascii(&t[i as usize..i as usize + 1]) } }
+            Some(_) => return None,
+            None => match it.span(&q, w).ok()? { Some((a, w)) => Value::ascii(&t[a as usize..(a + w) as usize]), None => Nil } }) };
+        if let Some(v) = if *base == 10 { crate::builtins::digits(*x, cut) } else { crate::builtins::radix_as(*x, *base, cut) } { return two(Ok(v)); }
+    } }
+    it.mark(n); let l = l.clone(); let a = if c.args.is_empty() { vec![] } else { vec![base] };
+    two(it.send(&l, c.name, &a, None).and_then(|x| it.index(&x, k.cloned().unwrap_or_else(|| Range(Rc::new(q))), site)))
+}
+/// `hash[:name]`: `at` remembers where the key was the last time. Hashes that are filled in the same way have it at the same place.
+extern "C" fn h_key(it: &Interp, n: &Node, l: &Value, k: &Value, at: &Cell<u32>) -> Two {
+    if let (Hash(h), false) = (l, it.redef.get()) { let m = h.m.borrow();
+        if let Some(Some(x)) = m.e.get(at.get() as usize) { if same_key(&x.0, k) { return two(Ok(x.1.clone())); } }
+        if let Some(i) = m.place(k) { at.set(i as u32); return two(Ok(m.e[i].as_ref().unwrap().1.clone())); }
+    }
+    h_index(it, n, l, k)
+}
 extern "C" fn h_put(it: &Interp, n: &Node, l: &Value, k: *mut Value, t: u64, p: u64) -> Two { let (k, v) = unsafe { (k.read(), val(t, p)) }; it.mark(n); let l = l.clone(); two(it.put(&l, k, v).map(|_| Nil)) }
 extern "C" fn h_hot(it: &Interp, n: &Node, env: &Rc<Env>, fr: &Rc<Frame>, l: &Value, a: Option<&Value>) -> Two { let N::Call(c) = &n.k else { unreachable!() }; let r = it.hot_vals(c, n.line, env, fr, l, a); if r.is_err() { it.mark_err(n, &r); } two(r) }
 /// A method call, receiver and arguments are ready.
@@ -307,6 +331,8 @@ enum Arg { Slot(usize), Var(u16, u16), Fix(P) }
 /// A method that becomes a part of the code. `seen` is an object of its class, `bail` leads to the real call.
 struct Calc { me: Place, class: u32, seen: Option<Rc<ObjT>>, vars: Vec<Place>, done: L, bail: L, kind: i32, above: Vec<*const Code>, /// not a method but an expression right here: variables come from the code around it and nothing has been checked yet
     here: bool }
+/// An integer that stands in the script.
+fn whole(n: &Node) -> bool { matches!(&n.k, N::Lit(v) if matches!(v, Int(_))) }
 /// Does it give a new value to this variable?
 fn writes(n: &Node, i: u16) -> bool { match &n.k { N::LAsgn(0, j, v) => *j == i || writes(v, i), N::OpAsgn(b, _) => writes(&b.0, i), N::If(b) => writes(&b.1, i) || writes(&b.2, i), N::Seq(l) => l.iter().any(|x| writes(x, i)), _ => false } }
 
@@ -473,6 +499,18 @@ impl Jit {
             N::Idx(b, _) if matches!(&b.0.k, N::Call(c) if c.name.0 == s::chars && c.recv.is_some() && c.args.is_empty() && !c.safe && matches!(c.blk, BlockArg::None)) => {
                 let N::Call(c) = &b.0.k else { unreachable!() }; self.native += 1; let l = self.arg(c.recv.as_ref().unwrap(), pure_(&b.1)); let k = self.arg(&b.1, true); self.addr(R9, &l); self.a.mov(R8, R9); self.addr(RCX, &k); self.a.mov(RDX, R8);
                 self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_char, (&Interp, &Node, &Value, &Value))); self.release(&[k, l]); self.check();
+            }
+            // `number.to_s[i]` without the whole text
+            N::Idx(b, _) if matches!(&b.0.k, N::Call(c) if c.name.0 == s::to_s && c.recv.is_some() && !c.safe && matches!(c.blk, BlockArg::None) && (c.args.is_empty() || c.args.len() == 1 && whole(&c.args[0]))) && match &b.1.k { N::Range(x, y, _) => x.as_deref().map_or(true, whole) && y.as_deref().map_or(true, whole), _ => true } => {
+                let N::Call(c) = &b.0.k else { unreachable!() }; self.native += 1; let fixed = matches!(b.1.k, N::Range(..)); let l = self.arg(c.recv.as_ref().unwrap(), fixed || pure_(&b.1)); let mut used = vec![];
+                if fixed { self.a.imm(RCX, 0); } else { let k = self.arg(&b.1, true); self.addr(RCX, &k); used.push(k); }
+                self.a.mov(R9, RCX); self.addr(RDX, &l); self.a.mov(RCX, R9); used.push(l);
+                self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_digit, (&Interp, &Node, &Value, Option<&Value>))); self.release(&used); self.check();
+            }
+            N::Idx(b, _) if matches!(&b.1.k, N::Lit(v) if matches!(v, Sym(_))) || matches!(b.1.k, N::Str(..)) => {
+                self.native += 1; let l = self.arg(&b.0, true); let k = self.arg(&b.1, true); let at: &'static Cell<u32> = Box::leak(Box::default());
+                self.addr(RDX, &l); self.addr(RCX, &k); self.a.imm(R8, at as *const Cell<u32> as i64); self.a.mov(RDI, RBX); self.node(RSI, n);
+                self.a.call(f!(h_key, (&Interp, &Node, &Value, &Value, &Cell<u32>))); self.release(&[k, l]); self.check();
             }
             N::Idx(b, _) if !self.slow && matches!(b.0.k, N::Idx(..)) && {
                 let bail = self.quick(|j, c| { j.unchanged(c); j.deep(b, c)?; j.a.load(RAX, R8, 0); j.a.load(RDX, R8, 8); j.count(); Some(()) }); if let Some(bail) = bail { self.behind(bail, |j| j.expr(n)); } bail.is_some()
