@@ -60,6 +60,8 @@ impl StrT {
         let plain = self.ascii.get() == 1 && x.is_ascii(); if std::ptr::eq(self, x) { let y = x.s.borrow().string(); self.s.borrow_mut().push_str(&y); } else { self.s.borrow_mut().push_str(&x.s.borrow()); }
         self.touch(); if plain { self.ascii.set(1); }
     }
+    /// `text = text.sub(old, new)` for a text that nobody else has.
+    pub fn replace_first(&self, n: &StrT, r: &StrT) { let plain = self.is_ascii() && r.is_ascii(); self.s.borrow_mut().replace_first(&n.s.borrow(), &r.s.borrow()); self.touch(); if plain { self.ascii.set(1); } }
     /// Has to be called after every change.
     pub fn touch(&self) { self.ascii.set(0); self.hash.set(0); }
 }

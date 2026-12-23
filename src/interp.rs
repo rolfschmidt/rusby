@@ -308,6 +308,12 @@ impl Interp {
         match env { Some(e) if Rc::strong_count(e) == 1 => e.reset_from(1), _ => *env = Some(Env::new(c.nslots, p.env.clone())) }
         let e = env.as_ref().unwrap(); e.set(0, a); self.block_run::<false>(p, c, e)
     }
+    /// Runs a block with as many plain parameters as there are values, nobody needs its result.
+    #[inline] pub fn run_row(&self, p: &Rc<ProcT>, env: &mut Option<Rc<Env>>, w: &[Value]) -> Res<()> {
+        let PBody::Code(c) = &p.body else { unreachable!() };
+        match env { Some(e) if Rc::strong_count(e) == 1 => e.reset_from(w.len()), _ => *env = Some(Env::new(c.nslots, p.env.clone())) }
+        let e = env.as_ref().unwrap(); for (i, x) in w.iter().enumerate() { e.set(i, x.clone()); } self.block_run::<true>(p, c, e).map(|v| v.discard())
+    }
     /// Hands over an element of an iteration; hash entries arrive as key and value.
     #[inline] pub fn call_item(&self, p: &Rc<ProcT>, a: Value, b: Option<Value>) -> Res {
         match b { None => self.call1(p, a), Some(b) => if p.takes_two() { self.call(p, &[a, b]) } else if let PBody::Native(_) = p.body { self.call(p, &[a, b]) } else { self.call1(p, Value::arr(vec![a, b])) } }

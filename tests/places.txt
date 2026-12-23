@@ -1,0 +1,33 @@
+["one slow brown f399 jumps over another lazy dog,  and again", "the quick brown fox jumps over the lazy cat, again and again", "shOrt", "the quick brown fox jumps over the lazy dog, again and again"]
+"the quick brown fox jumps over the lazy dog, again and again"
+["CCCCCCCCCCC<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<bbb>b>>b>b>>b>b>>b>b>>b>b>>b>b>>b>b>>b>b>>b>b>>b>b>>cbcbcbcbcbcbcbcbc", "c<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<bbb>b>>b>b>>b>b>>b>b>>b>b>>b>b>>b>b>>b>b>>b>b>>b>b>>cbcbcbcbcbcbcbcbc", [31, 50, 66, 83, 101, 120]]
+["the best brown fox jumps over the lazy dog, again and again", ["the quick brown fox jumps over the lazy dog, again and again"], {"the quick brown fox jumps over the lazy dog, again and again" => 1}, "the quick brown fox jumps over the lazy dog, again and again", "the fast brown fox jumps over the lazy dog, again and again", "the fastest brown fox jumps over the lazy dog, again and again", "the best brown fox jumps over the lazy dog, again and again"]
+"the quick brown fox jumps over the lazy dog, again and again"
+"the quick brown fox jumps over the lazy dog, 0 & 1"
+["the Q brown fox jumps over the lazy dog, again and again", "the quick brown foxfox jumps over the lazy dog, again and again", "quick the brown fox jumps over the lazy dog, again and again", ">the quick brown fox jumps over the lazy dog, again and again", "the quick brown fox jumps over the lazy hünd, again and again", "üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüb", "the quick brown fox jumps over the lazy cat, again and again"]
+61
+"niaga dna niaga ,dnüh yzal eht revo spmuj xof nworb kciuq eht"
+31
+46
+false
+TypeError
+NoMethodError
+NoMethodError
+["all", "the the brown fox jumps over the lazy dog, again and again", ArgumentError]
+"the quick brown fox jumps over the lazy dog, again and again"
+[false, nil, true, 60]
+"the quick brown FOX jumps over the lazy DOG, again and again"
+[[3, 2, 1], [6, 5, 4], [9, 8, 7], [nil, 11, 10], 2, 12, 30, 56, 90, 121, 4, 8, 12, 16, 20, [1, 2], [5, 6], [9, 10], nil, nil, nil, nil, nil, nil, [2], [3], [4], [5], [6], [7], [8], [9], [10], [11], [1, nil, 2], [4, nil, 5], [7, nil, 8], [10, nil, 11], 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+5
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+[[2, 2, 3], [5, 5, 6], [8, 8, 9], [11, 11, nil]]
+[[3, 2, 3], [6, 5, 6], [9, 8, 9], [12, 11, nil]]
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+[3, 4]
+nil
+NoMethodError
+[[[3, 4], [1, 2]]]
+[21, 77]
+true
+[1, 3]

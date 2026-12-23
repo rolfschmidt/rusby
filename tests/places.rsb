@@ -1,0 +1,64 @@
+# compared with Ruby: a text that is changed step by step, pieces of a list with several parameters
+def steps(s, l)
+  l.each { |a, b| s = s.sub(a, b) }
+  s
+end
+base = 'the quick brown fox jumps over the lazy dog, again and again'
+r = nil
+400.times { |i| r = [steps(base.dup, [['quick', 'slow'], ['the', 'one'], ['the', 'another'], ['fox', "f#{i}"], ['nothing', 'x'], ['again', '']]), steps(base, [['dog', 'cat']]), steps('short', [['o', 'O']]), steps(base, [])] }
+p r, base
+# longer, shorter, same size, at both ends, down to a short one and up again
+def grow(n)
+  s = 'abc' * 10; o = []
+  n.times { |i| s = s.sub('b', '<' + 'b' * (i % 4) + '>'); o << s.size if i % 7 == 0 }
+  30.times { s = s.sub('a', ''); s = s.sub('<>', '') }
+  t = s; s = s.sub('c', 'CCCCCCCCCCCC'); s = s.sub('C', '')
+  [s, t, o]
+end
+200.times { r = grow(40) }
+p r
+# somebody else has the text as well
+def shared(s)
+  l = [s]; h = { s => 1 }; t = s
+  s = s.sub('quick', 'fast'); u = s; s = s.sub('fast', 'faster'); f = -> { s }; s = s.sub('faster', 'fastest'); v = f.call
+  s = s.sub('fastest', 'best')
+  [s, l, h, t, u, v, f.call]
+end
+300.times { r = shared(base.dup) }
+p r, base
+def block(s); 3.times { |i| s = s.sub('again', "#{i}") ; 1.times { s = s.sub('and', '&') } }; s; end
+300.times { r = block(base.dup) }
+p r
+# everything that is not a plain text
+def one(s, a, b) = (s = s.sub(a, b); s)
+300.times { r = [one(base.dup, /q\w+/, 'Q'), one(base.dup, 'fox', '\\0\\0'), one(base.dup, /(\w+) (\w+)/, '\\2 \\1'), one(base.dup, '', '>'), one(base.dup, 'dog', "h\u00fcnd"), one("\u00fc" * 30 + 'a', 'a', 'b'), one(base.dup.freeze, 'dog', 'cat')] }
+p r, r[4].size, r[4].reverse, r[5].size, r[4].index('again'), r[6].frozen?
+p((one(base.dup, nil, 'x') rescue $!.class), (one(nil, 'x', 'y') rescue $!.class), (one([1], 'x', 'y') rescue $!.class))
+def self_arg(s) = (s = s.sub(s, 'all'); s)
+def own_piece(s) = (s = s.sub(s[4, 5], s[0, 3]); s)
+def error(s) = (s = s.sub('the', raise(ArgumentError)); s)
+300.times { r = [self_arg(base.dup), own_piece(base.dup), (error(base.dup) rescue $!.class)] }
+p r, base
+# what is known about a text is right after the change: hash, size, comparison
+def known(s) = (h = { s => 1 }; k = s.hash; s = s.dup; s.hash; s = s.sub('lazy', 'busy'); [s.hash == k, h[s], s == 'the quick brown fox jumps over the busy dog, again and again', s.size])
+300.times { r = known(base.dup) }
+p r
+def with_block(s) = (s = s.sub('fox') { |m| m.upcase }; s = s.sub(/dog/) { 'DOG' }; s)
+300.times { r = with_block(base.dup) }
+p r
+
+# pieces of a list
+l = (1..11).to_a
+def pieces(l)
+  o = []
+  l.each_slice(3) { |a, b, c| o << [c, b, a] }; l.each_slice(2) { |a, b| b = a if b.nil?; o << a * b }; l.each_cons(3) { |a, b, c| next if b.odd?; a += c; o << a }
+  l.each_slice(4) { |a, b| o << [a, b] }; l.each_slice(2) { |a, b, c| o << c }; l.each_cons(2) { |a, *b| o << b }; l.each_slice(3) { |(a, b), c| o << [a, b, c] }; l.each_cons(2) { |a, b = 5| o << b }
+  o
+end
+400.times { r = pieces(l) }
+p r, l.each_slice(3) { |a, b, c| }, l.each_cons(3) { |a, b, c| break b if a == 4 }, l.each_slice(2) { |a, b| break :none if a > 99 }
+f = []; l.each_slice(3) { |a, b, c| f << -> { a += 1; [a, b, c] } }; p f.map(&:call), f.map(&:call), l
+def leave(l) = (l.each_slice(2) { |a, b| return [a, b] if b && a + b > 6 }; nil)
+p leave(l), leave([1]), (l.each_slice(2) { |a, b| b.nope } rescue $!.class), [[1, 2], [3, 4]].each_slice(2).map { |a, b| [b, a] }, [[1, 2], [3, 4], [5, 6]].each_cons(2).map { |a, b| a.sum * b.sum }
+l.each_slice(2) { |a, b| l << 0 if l.size < 14 }; p l.size >= 12
+k = []; l.first(4).each_slice(2) { |a, b| x ||= 0; x += a; k << x }; p k

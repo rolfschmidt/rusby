@@ -193,6 +193,17 @@ extern "C" fn h_put(it: &Interp, n: &Node, l: &Value, k: *mut Value, t: u64, p: 
 extern "C" fn h_hot(it: &Interp, n: &Node, env: &Rc<Env>, fr: &Rc<Frame>, l: &Value, a: Option<&Value>) -> Two { let N::Call(c) = &n.k else { unreachable!() }; let r = it.hot_vals(c, n.line, env, fr, l, a); if r.is_err() { it.mark_err(n, &r); } two(r) }
 /// A method call, receiver and arguments are ready.
 extern "C" fn h_call(it: &Interp, n: &Node, fr: &Rc<Frame>, l: Option<&Value>, a: *mut Value, env: &Rc<Env>) -> Two { let N::Call(c) = &n.k else { unreachable!() }; let r = it.call_vals(c, n.line, env, fr, l.unwrap_or(&fr.self_), unsafe { std::slice::from_raw_parts_mut(a, c.args.len()) }); if r.is_err() { it.mark_err(n, &r); } two(r) }
+/// `x = x.sub(old, new)`: if the variable has the only reference to a long text it is changed in place. 0 if not, then nothing has happened. Takes over
+/// the arguments otherwise.
+extern "C" fn h_sub(it: &Interp, n: &Node, l: &Value, a: *mut Value) -> Two {
+    let N::Call(c) = &n.k else { unreachable!() };
+    if let (Str(t), Str(p), Str(q), false) = (l, unsafe { &*a }, unsafe { &*a.add(1) }, it.redef.get()) {
+        if Rc::strong_count(t) == 1 && !t.frozen.get() && t.s.borrow().len() > crate::text::FIT && !q.s.borrow().contains('\\') && it.core_only(l, c.name, &c.site) {
+            t.replace_first(p, q); unsafe { a.read().discard(); a.add(1).read().discard(); } return Two(1, 0);
+        }
+    }
+    Two(0, 0)
+}
 /// `l << x` and `l >> x`, takes over the right side.
 extern "C" fn h_shift(it: &Interp, n: &Node, l: &Value, t: u64, p: u64, void: u64) -> Two {
     let N::Bin(op, _, site) = &n.k else { unreachable!() }; let r = unsafe { val(t, p) };
@@ -662,6 +673,12 @@ impl Jit {
             N::Nil | N::True | N::False | N::Lit(_) | N::LVar(..) => {}
             N::Seq(l) => for x in l { self.stmt(x); },
             N::If(b) => { let (no, end) = (self.a.label(), self.a.label()); self.cond(&b.0, false, no); self.stmt(&b.1); self.a.jmp(end); self.a.bind(no); self.stmt(&b.2); self.a.bind(end); }
+            N::LAsgn(d, i, v) if matches!(&v.k, N::Call(c) if c.name.0 == s::sub && c.simple && !c.safe && c.args.len() == 2 && matches!(c.blk, BlockArg::None) && matches!(&c.recv, Some(Node { k: N::LVar(e, j), .. }) if (e, j) == (d, i))) => {
+                let N::Call(c) = &v.k else { unreachable!() }; self.native += 1; let first = self.live; for x in &c.args { self.expr(x); self.push(); } let (end, own) = (self.a.label(), Arg::Var(*d, *i));
+                self.addr(RDX, &own); self.a.lea(RCX, RSP, slot(first)); self.a.mov(RDI, RBX); self.node(RSI, v); self.a.call(f!(h_sub, (&Interp, &Node, &Value, *mut Value))); self.a.rr(&[0x85], RAX, RAX); self.a.jcc(JNE, end);
+                self.addr(RCX, &own); self.a.lea(R8, RSP, slot(first)); self.a.mov(R9, R12); self.a.mov(RDI, RBX); self.node(RSI, v); self.a.mov(RDX, R13);
+                self.a.call(f!(h_call, (&Interp, &Node, &Rc<Frame>, Option<&Value>, *mut Value, &Rc<Env>))); self.live = first; self.check(); self.set(*d, *i, false); self.a.bind(end);
+            }
             N::LAsgn(d, i, v) => { self.expr(v); self.set(*d, *i, false); }
             N::OpAsgn(b, op) if op_of(*op).is_some() && matches!(b.0.k, N::LAsgn(..)) => {
                 let N::LAsgn(d, i, _) = b.0.k else { unreachable!() }; let op = op_of(*op).unwrap();

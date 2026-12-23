@@ -23,6 +23,15 @@ impl Text {
         if self.is_long() && (self.w[2] & !LONG) as usize >= n + x.len() { unsafe { std::ptr::copy_nonoverlapping(x.as_ptr(), (self.w[0] as *mut u8).add(n), x.len()); } self.w[1] += x.len() as u64; return; }
         let mut s = self.take(); s.push_str(x); *self = Text::from(s);
     }
+    /// Replaces the first match in place, only what stands behind it moves.
+    pub fn replace_first(&mut self, n: &str, r: &str) {
+        let Some(p) = crate::find::find(self, n) else { return }; let mut s = self.take();
+        unsafe {
+            let v = s.as_mut_vec(); let (a, b, l) = (n.len(), r.len(), v.len()); if b > a { v.reserve(b - a); }
+            let q = v.as_mut_ptr().add(p); if a != b { std::ptr::copy(q.add(a), q.add(b), l - p - a); } std::ptr::copy_nonoverlapping(r.as_ptr(), q, b); v.set_len(l - a + b);
+        }
+        *self = Text::from(s);
+    }
     /// A copy as `String`. `to_string` would take the slow way through the formatting of Rust.
     #[inline] pub fn string(&self) -> String { String::from(&**self) }
     pub fn clear(&mut self) { *self = Text { w: [0; 3] }; }

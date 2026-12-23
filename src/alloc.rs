@@ -10,6 +10,7 @@ const CHUNK: usize = 1 << 18;
 const FEW: usize = 8; // chunks of that size, then bigger ones with huge pages
 const BIG: usize = 1 << 23;
 const PAGE: usize = 1 << 21;
+const GROW: usize = 1 << 15; // from here on it is worth to ask the system for more room at the same place
 
 extern "C" { fn mmap(a: *mut u8, n: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8; fn munmap(a: *mut u8, n: usize) -> i32; fn madvise(a: *mut u8, n: usize, advice: i32) -> i32; }
 /// Asks for huge pages for the part of a block that can have them. If the system has none, everything stays as it is.
@@ -56,10 +57,10 @@ unsafe impl GlobalAlloc for Pool {
         if !small(&l) { let p = System.alloc_zeroed(l); if l.size() >= PAGE { advise(p, l.size()); } return p; }
         let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p
     }
-    /// A block of medium size may grow where it is. Really big ones are copied to a new place, because moving one splits its huge pages.
+    /// A block of medium size may grow where it is. Smaller ones have faster ways in `alloc`. Really big ones are copied to a new place, because moving one splits its huge pages.
     unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
         let n = Layout::from_size_align_unchecked(size, l.align());
-        if !small(&l) && !small(&n) && l.size() > 0 && size > 0 && size < PAGE { return System.realloc(p, l, size); }
+        if l.size() >= GROW && size >= GROW && size < PAGE { return System.realloc(p, l, size); }
         let q = self.alloc(n); if !q.is_null() { std::ptr::copy_nonoverlapping(p, q, l.size().min(size)); self.dealloc(p, l); } q
     }
 }
