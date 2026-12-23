@@ -7,7 +7,7 @@ fn entries() -> Vec<(String, String)> {
     let mut open = false;
     for l in REFERENCE.lines().skip_while(|l| *l != "## Reference") {
         if let Some(h) = l.strip_prefix("#### ") { v.push((h.replace('`', ""), String::new())); open = true; continue; }
-        if l.starts_with("### ") { open = false; continue; }
+        if l.starts_with("### ") || l.starts_with("## ") { open = false; continue; }
         if open && !l.starts_with("```") { let t = &mut v.last_mut().unwrap().1; t.push_str(l); t.push('\n'); }
     }
     v

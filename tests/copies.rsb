@@ -1,0 +1,59 @@
+# compared with Ruby: copies of hashes and sets stay independent
+require 'set'
+a = { 1 => 'a', 2 => 'b' }
+b = a.dup
+b[3] = 'c'
+c = b.clone
+c.delete(1)
+c.delete(99)
+d = c.dup
+d.shift
+p a, b, c, d
+a.clear
+p a, b.size
+s = Set.new([1, 2, 3])
+t = s.dup
+t << 4
+s.delete(2)
+p s.to_a, t.to_a
+big = (1..100).to_h { |i| [i, i * i] }
+(1..60).each { |i| big.delete(i) }
+copy = big.dup
+copy[7] = 1
+big.delete(61)
+p copy.size, big.size, copy.keys.first(3), copy.keys.last, big.keys.first, copy[61], big[61]
+copy.each { |k, _| big[k] = 0 }
+p big.size, copy.values.sum
+h = Hash.new(5)
+i = h.dup
+i[:x] += 1
+p h, i, h[:y], i[:y]
+x = { a: [1] }
+y = x.dup
+y[:a] << 2
+p x, y
+z = x.merge({ b: 1 })
+z.delete(:a)
+p x, z
+e = { 1 => 2 }
+f = e.dup
+e.each { |k, v| f[k] = v + 1 }
+p e, f
+m = [[1, 2, 3], [4, 5, 6]]
+r = 1
+k = { 'a' => { 'b' => 7 }, 'l' => [1, 2] }
+q = 'b'
+p m[r][2], m[-1][-3], m[r][9], m[r - 1][r + 1], k['a'][q], k['a']['zz'], k['l'][r], (m[5][1] rescue 'nil'), (m[r][m[0].size - 1])
+n = Hash.new { |hash, key| hash[key] = Hash.new(3) }
+p n['u']['v'], n.size
+l = [1, 2, 3]
+2.times { |j| 2.times { |g| 1.times { l[j + g] += 10; l[-1] *= 2; r += l[j] } } }
+p l, r
+l[0] += 0.5
+l[1] += 9223372036854775807
+p l
+w = (1..20).to_a
+[3, 15, 0, 10, 16, 2, 9].each { |j| w.delete_at(j) }
+w.unshift(5)
+p w
+puts copy.keys.count, copy.values.size, [4, 5].size

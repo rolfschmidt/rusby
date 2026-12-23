@@ -94,19 +94,6 @@ end
 'hey'.shout  # => "HEY!"
 ```
 
-## Development
-
-How it is built and which decisions were made: [AGENTS.md](AGENTS.md).
-
-## Contributing
-
-rusby is a fun project for my own Advent of Code solutions. It is not meant to replace Ruby. It is unlikely that I
-accept contributions, and nothing that makes the language slower in general. Feel free to fork it.
-
-## License
-
-[MIT](LICENSE)
-
 ## Reference
 
 Every entry shows an example and its return value, a test checks them all. In the terminal, `rusby doc shortest` shows
@@ -1084,3 +1071,20 @@ These work as in Ruby or Rails. Operators are not listed.
 #### Without a receiver
 
 `Array`, `Float`, `Integer`, `String`, `abort`, `alias_method`, `attr`, `attr_accessor`, `attr_reader`, `attr_writer`, `binding`, `block_given?`, `catch`, `ddup`, `define_method`, `define_singleton_method`, `eval`, `exit`, `extend`, `format`, `include`, `lambda`, `load`, `loop`, `module_function`, `p`, `pp`, `prepend`, `print`, `printf`, `private`, `private_class_method`, `private_constant`, `proc`, `protected`, `public`, `puts`, `raise`, `rand`, `require`, `require_relative`, `reset_cache`, `sleep`, `sprintf`, `srand`, `stable`, `throw`, `unstable`
+
+## Benchmark
+
+With practically the same code, rusby is on average about 1.8 times as fast as Ruby 4.0.10 (80 % faster).
+
+Compared are the Ruby solutions in [advent-of-code](https://github.com/rolfschmidt/advent-of-code) with their ports in
+[advent-of-prompt](https://github.com/rolfschmidt/advent-of-prompt): 344 puzzle parts from 9 years, 907 s with Ruby and
+503 s with rusby. Parts that take longer than a minute are left out. Single parts differ a lot, some are still slower.
+
+## Contributing
+
+rusby is a fun project for my own Advent of Code solutions. It is not meant to replace Ruby. It is unlikely that I
+accept contributions, and nothing that makes the language slower in general. Feel free to fork it.
+
+## License
+
+[MIT](LICENSE)

@@ -66,7 +66,17 @@ impl Interp {
         let rn = c.recv.as_ref().unwrap(); let an = c.args.first();
         // a variable is only looked at, that saves the reference count
         let own; let by_ref = Self::local(rn, env).is_some() && an.map_or(true, pure_);
-        let recv: &Value = if by_ref { Self::local(rn, env).unwrap() } else { own = self.eval(rn, env, fr)?; &own };
+        let recv: &Value = if by_ref { Self::local(rn, env).unwrap() } else {
+            // `hash.keys.count` without building the list
+            own = match &rn.k {
+                N::Call(k) if matches!(k.name.0, s::keys | s::values) && matches!(c.name.0, s::count | s::size | s::length) && k.hot && k.args.is_empty() => {
+                    let h = self.eval(k.recv.as_ref().unwrap(), env, fr)?;
+                    if let Hash(m) = &h { if self.core_only(&h, k.name, &k.site) && self.core_only(&self.empty, c.name, &c.site) { return Ok(Int(m.m.borrow().len() as i64)); } }
+                    self.dispatch(k, &h, &[], None, fr)?
+                }
+                _ => self.eval(rn, env, fr)?,
+            }; &own
+        };
         let Some(an) = an else {
             if self.core_only(recv, c.name, &c.site) { if let Some(v) = hot0(self, recv, c.name.0) { return Ok(v); } }
             if let Some(v) = self.attr(recv, c) { return Ok(v); }

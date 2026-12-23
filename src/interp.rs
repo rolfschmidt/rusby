@@ -25,7 +25,7 @@ pub struct Interp {
     pub stable: RefCell<FxMap<Value, bool>>, pub cache: RefCell<FxMap<Value, Value>>, pub rng: Cell<u64>, pub out: RefCell<std::io::BufWriter<std::io::Stdout>>,
     pub files: RefCell<FxMap<Value, Value>>, pub main: Value, pub tests: Cell<u32>, pub depth: Cell<u32>, pub loaded: RefCell<Vec<PathBuf>>, pub cur_file: RefCell<PathBuf>,
     /// Name and text of all script files, for error messages
-    pub sources: RefCell<Vec<(String, String)>>, pub names: RefCell<std::collections::HashSet<String>>, exact: Cell<bool>, empty: Value,
+    pub sources: RefCell<Vec<(String, String)>>, pub names: RefCell<std::collections::HashSet<String>>, exact: Cell<bool>, pub empty: Value,
     /// Code of `eval` texts, together with the place that called it
     evals: RefCell<FxMap<(usize, String), Rc<Code>>>,
 }
@@ -525,7 +525,7 @@ impl Interp {
         match &n.k {
             N::LVar(0, i) => Ok(env.get(*i as usize)),
             N::Lit(v) => Ok(v.clone()),
-            N::LVar(1, i) => Ok(env.parent.as_ref().unwrap().get(*i as usize)),
+            N::LVar(d, i) => Ok(env.up(*d).get(*i as usize)),
             N::Idx(b, site) => self.eval_idx(n, b, site, env, fr),
             N::MinMax(max, b, site) => self.eval_minmax(n, *max, b, site, env, fr),
             N::And(b) => { let l = self.eval(&b.0, env, fr)?; if l.truthy() { self.eval(&b.1, env, fr) } else { Ok(l) } }
@@ -559,14 +559,15 @@ impl Interp {
     fn exec(&self, n: &Node, env: E, fr: F) -> Res<()> {
         match &n.k {
             N::OpAsgn(b, op) => {
-                if let (N::LAsgn(d @ (0 | 1), i, _), Some(y)) = (&b.0.k, Self::peek(&b.1, env)) {
-                    let e = if *d == 0 { env } else { env.parent.as_ref().unwrap() };
+                if let (N::LAsgn(d, i, _), Some(y)) = (&b.0.k, Self::peek(&b.1, env)) {
+                    let e = env.up(*d);
                     if let Some(Int(x)) = e.peek(*i as usize) {
                         let v = match op.0 { s::op_add => x.checked_add(y), s::op_sub => x.checked_sub(y), s::op_mul => x.checked_mul(y), s::op_mod if y > 0 => Some(x.rem_euclid(y)), s::op_div if y > 0 => Some(x.div_euclid(y)), s::op_xor => Some(x ^ y), s::op_and => Some(x & y), s::op_or => Some(x | y), _ => None };
                         if let Some(v) = v { e.set(*i as usize, Int(v)); return Ok(()); }
                     }
                 }
                 if let N::LAsgn(d, i, _) = &b.0.k { if let Some(v) = self.op_local(n, *d, *i, *op, &b.1, env, fr)? { v.discard(); return Ok(()); } }
+                if let N::IdxAsgn(t) = &b.0.k { if self.op_entry(t, *op, &b.1, env, fr) { return Ok(()); } }
                 self.eval_more(n, env, fr)?.discard();
             }
             N::LAsgn(0, i, v) => { let v = self.eval(v, env, fr)?; env.set(*i as usize, v); }
@@ -590,11 +591,12 @@ impl Interp {
         self.eval_more(n, env, fr).map(|_| ())
     }
     /// Reference to a local variable. Only valid until the next evaluation.
-    #[inline(always)] pub fn local<'a>(n: &Node, env: E<'a>) -> Option<&'a Value> { match &n.k { N::LVar(0, i) => env.peek(*i as usize), N::LVar(1, i) => env.parent.as_ref().unwrap().peek(*i as usize), _ => None } }
+    #[inline(always)] pub fn local<'a>(n: &Node, env: E<'a>) -> Option<&'a Value> { match &n.k { N::LVar(0, i) => env.peek(*i as usize), N::LVar(d, i) => env.up(*d).peek(*i as usize), _ => None } }
     #[inline(never)] fn eval_idx(&self, n: &Node, b: &(Node, Node), site: &Site, env: E, fr: F) -> Res {
         if !self.redef.get() {
             // list[1] and hash[key] on a local variable, without touching the reference count
-            if let (Some(Arr(a)), Some(i)) = (Self::local(&b.0, env), Self::peek(&b.1, env)) { let a = a.borrow(); let j = if i < 0 { i + a.len() as i64 } else { i }; return Ok(if j < 0 { Nil } else { a.get(j as usize).cloned().unwrap_or(Nil) }); }
+            if let Some(Arr(a)) = Self::local(&b.0, env) { if let Some(i) = self.calc(&b.1, env, fr) { let a = a.borrow(); let j = if i < 0 { i + a.len() as i64 } else { i }; return Ok(if j < 0 { Nil } else { a.get(j as usize).cloned().unwrap_or(Nil) }); } }
+            if let N::Idx(o, _) = &b.0.k { if let Some(v) = self.nested(o, &b.1, env, fr) { return Ok(v); } }
             if let N::LVar(..) = b.0.k {
                 let t; let k = match &b.1.k { N::Str(_, v) => v, _ => { t = self.eval(&b.1, env, fr)?; &t } };
                 if let Some(Hash(h)) = Self::local(&b.0, env) { if let Some(v) = h.m.borrow().get(k) { return Ok(v.clone()); } }
@@ -621,6 +623,7 @@ impl Interp {
             N::Idx(b, _) if !self.redef.get() => { let Some(Arr(a)) = Self::local(&b.0, env) else { return None }; let j = self.calc(&b.1, env, fr)?; let a = a.borrow(); i(a.get((if j < 0 { j + a.len() as i64 } else { j }) as usize)?) }
             N::Call(c) if c.simple && c.args.is_empty() && matches!(c.blk, BlockArg::None) => {
                 if let (Some(r), s::abs) = (&c.recv, c.name.0) { let x = self.calc(r, env, fr)?; return if self.core_only(&Int(x), c.name, &c.site) { x.checked_abs() } else { None }; }
+                if let (Some(r), s::size | s::length | s::count) = (&c.recv, c.name.0) { if let Some(l @ Arr(a)) = Self::local(r, env) { return if self.core_only(l, c.name, &c.site) { Some(a.borrow().len() as i64) } else { None }; } }
                 let v = match &c.recv { None => &fr.self_, Some(r) => Self::local(r, env)? }; let Obj(o) = v else { return None };
                 if c.site.key.get() != (self.key_of(v), self.ver.get()) { self.find_site(v, c.name, &c.site); }
                 match &*c.site.m.borrow() { Some(m) => if let MBody::Get(s) = &m.body { field(o, *s) } else { None }, None => if o.class.has_field(c.name) { field(o, c.name) } else { None } }
@@ -635,9 +638,34 @@ impl Interp {
         if r.is_none() { site.miss.set(site.miss.get() + 1); }
         r
     }
+    /// `list[i] += n` for integers, changes the entry in place. False if the general way is needed.
+    #[inline(never)] fn op_entry(&self, t: &(Node, Vec<Node>, Node), op: Id, v: &Node, env: E, fr: F) -> bool {
+        if self.redef.get() || !one(&t.1) { return false; }
+        let kind = match op.0 { s::op_add => Op::Add, s::op_sub => Op::Sub, s::op_mul => Op::Mul, s::op_mod => Op::Mod, s::op_xor => Op::Xor, _ => return false };
+        let Some(Arr(a)) = Self::local(&t.0, env) else { return false };
+        let (Some(i), Some(y)) = (self.calc(&t.1[0], env, fr), self.calc(v, env, fr)) else { return false };
+        let mut a = a.borrow_mut(); let i = if i < 0 { i + a.len() as i64 } else { i }; let Some(x) = a.get_mut(i as usize) else { return false };
+        let new = if let Int(x) = x { Self::int_op(kind, *x, y) } else { None }; if let Some(n) = new { *x = n; true } else { false }
+    }
+    /// `map[y][x]` for a local variable without touching the entry in between. None if the general way is needed.
+    #[inline] fn nested(&self, o: &(Node, Node), last: &Node, env: E, fr: F) -> Option<Value> {
+        let at = |n: i64, len: usize| (if n < 0 { n + len as i64 } else { n }) as usize;
+        let key = |n: &'_ Node| -> Option<*const Value> { match &n.k { N::Lit(v) | N::Str(_, v) => Some(v as *const _), _ => Self::local(n, env).map(|v| v as *const _) } };
+        let then = |v: &Value| match v {
+            Arr(l) => { let j = self.calc(last, env, fr)?; let l = l.borrow(); Some(l.get(at(j, l.len())).cloned().unwrap_or(Nil)) }
+            // nothing runs in between, so the key stays where it is
+            Hash(h) => h.m.borrow().get(unsafe { &*key(last)? }).cloned(),
+            _ => None,
+        };
+        match Self::local(&o.0, env)? {
+            Arr(a) => { let i = self.calc(&o.1, env, fr)?; let a = a.borrow(); then(a.get(at(i, a.len()))?) }
+            Hash(h) => then(h.m.borrow().get(unsafe { &*key(&o.1)? })?),
+            _ => None,
+        }
+    }
     /// Integer value of a local variable or literal without cloning.
     #[inline(always)] fn peek(n: &Node, env: E) -> Option<i64> {
-        match &n.k { N::Lit(Int(i)) => Some(*i), N::LVar(0, i) => if let Some(Int(x)) = env.peek(*i as usize) { Some(*x) } else { None }, N::LVar(1, i) => if let Some(Int(x)) = env.parent.as_ref().and_then(|e| e.peek(*i as usize)) { Some(*x) } else { None }, _ => None }
+        match &n.k { N::Lit(Int(i)) => Some(*i), N::LVar(0, i) => if let Some(Int(x)) = env.peek(*i as usize) { Some(*x) } else { None }, N::LVar(d, i) => if let Some(Int(x)) = env.up(*d).peek(*i as usize) { Some(*x) } else { None }, _ => None }
     }
     #[inline(always)] fn int_op(op: Op, x: i64, y: i64) -> Option<Value> {
         match op {
@@ -674,7 +702,7 @@ impl Interp {
     /// `x op= value` for a local variable.
     #[inline] fn op_local(&self, n: &Node, d: u16, i: u16, op: Id, v: &Node, env: E, fr: F) -> Res<Option<Value>> {
         let kind = match op.0 { s::op_add => Op::Add, s::op_sub => Op::Sub, s::op_mul => Op::Mul, s::op_mod => Op::Mod, s::op_div => Op::Div, s::op_xor => Op::Xor, s::op_and => Op::And, s::op_or => Op::Or, s::op_shl => Op::Shl, s::op_shr => Op::Shr, _ => return Ok(None) };
-        let e = match d { 0 => env, 1 => env.parent.as_ref().unwrap(), _ => return Ok(None) }; let i = i as usize;
+        let e = env.up(d); let i = i as usize;
         let old = e.get(i); let r = self.eval(v, env, fr)?;
         let new = match (&old, &r) { (Int(x), Int(y)) => Self::int_op(kind, *x, *y), _ => None };
         let new = match new { Some(v) => v, None => { self.mark(n); self.bin(kind, old, r, &Site::default())? } };
@@ -698,7 +726,6 @@ impl Interp {
         match &n.k {
             N::Placeholder => Ok(Nil), N::SelfV => Ok(fr.self_.clone()),
             N::Str(x, _) => Ok(Value::str(x)),
-            N::LVar(d, i) => { let mut e = env; for _ in 0..*d { e = e.parent.as_ref().unwrap(); } Ok(e.get(*i as usize)) }
             N::LAsgn(d, i, v) => { let v = self.eval(v, env, fr)?; let mut e = env; for _ in 0..*d { e = e.parent.as_ref().unwrap(); } e.set(*i as usize, v.clone()); Ok(v) }
             N::IAsgn(s, v) => { let v = self.eval(v, env, fr)?; self.iv_set(&fr.self_, *s, v.clone())?; Ok(v) }
             N::GVar(x) => { let nm = x.str(); if &*nm == "~" { return Ok(self.last.borrow().clone()); } if &*nm == "0" { return Ok(Value::str(&self.script.to_string_lossy())); } Ok(self.globals.borrow().get(x).cloned().unwrap_or(Nil)) }
@@ -744,6 +771,7 @@ impl Interp {
                     Ok(Some(match kind { Some(o) => self.bin(o, cur, r, &Site::default())?, None => self.send(&cur, *op, &[r], None)? }))
                 })
             }
+            N::OrAsgn(b) if matches!(&b.0.k, N::IAsgn(s, _) if self.iv_get(&fr.self_, *s).truthy()) => { let N::IAsgn(s, _) = &b.0.k else { unreachable!() }; Ok(self.iv_get(&fr.self_, *s)) }
             N::OrAsgn(b) => self.op_asgn(&b.0, env, fr, &mut |cur| if cur.truthy() { Ok(None) } else { self.eval(&b.1, env, fr).map(Some) }),
             N::AndAsgn(b) => self.op_asgn(&b.0, env, fr, &mut |cur| if !cur.truthy() { Ok(None) } else { self.eval(&b.1, env, fr).map(Some) }),
             N::While { cond, body, neg, post, fast } => {

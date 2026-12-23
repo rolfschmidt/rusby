@@ -19,7 +19,11 @@ impl List {
     #[inline] pub fn pop(&mut self) -> Option<Value> { if self.head == self.v.len() { None } else { self.v.pop() } }
     pub fn extend(&mut self, i: impl IntoIterator<Item = Value>) { self.v.extend(i) }
     pub fn insert(&mut self, i: usize, x: Value) { if i == 0 && self.head > 0 { self.head -= 1; self.v[self.head] = x; } else { self.vec().insert(i, x) } }
-    pub fn remove(&mut self, i: usize) -> Value { if i == 0 { self.shift().unwrap_or(Value::Nil) } else { self.vec().remove(i) } }
+    pub fn remove(&mut self, i: usize) -> Value { 
+        // close the gap from the shorter side
+        if i < self.len() / 2 { self[..=i].rotate_right(1); return self.shift().unwrap_or(Value::Nil); }
+        self.v.remove(self.head + i)
+     }
     pub fn clear(&mut self) { self.v.clear(); self.head = 0; }
     pub fn retain(&mut self, f: impl FnMut(&Value) -> bool) { self.vec().retain(f) }
     pub fn drain(&mut self, r: impl RangeBounds<usize>) -> std::vec::Drain<'_, Value> { self.vec().drain(r) }

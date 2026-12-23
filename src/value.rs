@@ -115,6 +115,8 @@ impl Env {
     #[inline(always)] pub fn get(&self, i: usize) -> Value { debug_assert!(i < self.len); unsafe { (*self.ptr.get().add(i)).clone() } }
     #[inline(always)] pub fn peek(&self, i: usize) -> Option<&Value> { debug_assert!(i < self.len); unsafe { Some(&*self.ptr.get().add(i)) } }
     #[inline(always)] pub fn set(&self, i: usize, v: Value) { debug_assert!(i < self.len); unsafe { std::mem::replace(&mut *self.ptr.get().add(i), v) }.discard(); }
+    /// Variables of the block `d` levels further out.
+    #[inline(always)] pub fn up(&self, d: u16) -> &Env { let mut e = self; for _ in 0..d { e = e.parent.as_ref().unwrap(); } e }
     /// All variables back to nil, for the next round of a block.
     #[inline] pub fn reset_from(&self, n: usize) { for i in n..self.len { self.set(i, Nil); } }
     #[inline] pub fn reset(&self) { for i in 0..self.len { self.set(i, Nil); } }
@@ -139,13 +141,27 @@ pub type Res<T = Value> = Result<T, Box<Ctrl>>;
 /// Ends a `break` out of this block.
 #[inline(always)] pub fn end_break(r: Res, b: Option<&Rc<ProcT>>) -> Res { match (r, b) { (Err(e), Some(b)) if matches!(&*e, Ctrl::Break(t, _) if *t == b.tag && *t != 0) => { let Ctrl::Break(_, v) = *e else { unreachable!() }; Ok(v) } (x, _) => x } }
 
+/// Content of a hash or set. A copy shares the table until one of the two is changed, because searches copy their path or
+/// their seen places all the time and often throw one of them away.
+#[derive(Default, Clone)]
+pub struct OMap { t: Rc<Table> }
+impl std::ops::Deref for OMap { type Target = Table; #[inline(always)] fn deref(&self) -> &Table { &self.t } }
+impl From<Table> for OMap { fn from(t: Table) -> OMap { OMap { t: Rc::new(t) } } }
+impl OMap {
+    #[inline(always)] fn own(&mut self) -> &mut Table { Rc::make_mut(&mut self.t) }
+    #[inline] pub fn insert(&mut self, k: Value, v: Value) -> bool { self.own().insert(k, v) }
+    pub fn remove(&mut self, k: &Value) -> Option<Value> { if Rc::strong_count(&self.t) > 1 && !self.has(k) { return None; } self.own().remove(k) }
+    pub fn shift(&mut self) -> Option<(Value, Value)> { self.own().shift() }
+    pub fn clear(&mut self) { *self = OMap::default(); }
+}
+
 /// Insertion-ordered map with tombstones. Up to `FEW` entries are searched directly, more get a hash table that only
 /// holds hash and position, so copying a map never calculates a hash again.
 #[derive(Default)]
-pub struct OMap { pub e: Vec<Option<(Value, Value)>>, tab: Vec<(u32, u32)>, live: usize, head: usize }
+pub struct Table { pub e: Vec<Option<(Value, Value)>>, tab: Vec<(u32, u32)>, live: usize, head: usize }
 const FEW: usize = 8;
 fn hash_of(k: &Value) -> u32 { let mut f = Fx::default(); k.hash(&mut f); let h = f.finish(); (h ^ (h >> 32)) as u32 }
-impl OMap {
+impl Table {
     #[inline(always)] pub fn len(&self) -> usize { self.live }
     /// Position in `e`, and in the table if there is one.
     #[inline] fn find(&self, k: &Value) -> Option<(usize, usize)> {
@@ -199,21 +215,20 @@ impl OMap {
     /// Copy with other values. Hashes and positions stay valid, because the keys stay equal.
     pub fn copy_with(&self, mut f: impl FnMut(&Value, &Value) -> (Value, Value)) -> OMap {
         let e: Vec<_> = self.e.iter().flatten().map(|(k, v)| Some(f(k, v))).collect();
-        if self.live == self.e.len() { return OMap { e, tab: self.tab.clone(), live: self.live, head: 0 }; }
-        let mut m = OMap { live: e.len(), e, tab: vec![], head: 0 }; if m.e.len() > FEW { m.build(); } m
+        if self.live == self.e.len() { return Table { e, tab: self.tab.clone(), live: self.live, head: 0 }.into(); }
+        let mut m = Table { live: e.len(), e, tab: vec![], head: 0 }; if m.e.len() > FEW { m.build(); } m.into()
     }
     fn compact(&mut self) { self.e.retain(|x| x.is_some()); self.head = 0; self.tab.clear(); if self.e.len() > FEW { self.build(); } }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &(Value, Value)> { self.e.iter().flatten() }
-    pub fn clear(&mut self) { *self = OMap::default(); }
 }
 /// Keys are equal like in `eql?`, the common kinds first.
 #[inline(always)] fn same_key(a: &Value, b: &Value) -> bool {
     match (a, b) { (Int(x), Int(y)) => x == y, (Sym(x), Sym(y)) => x == y, (Str(x), Str(y)) => Rc::ptr_eq(x, y) || x.s.borrow().as_bytes() == y.s.borrow().as_bytes(), (Int(_), Sym(_) | Str(_) | Vec2(_)) | (Sym(_) | Str(_) | Vec2(_), Int(_)) => false, _ => a == b }
 }
-impl Clone for OMap {
+impl Clone for Table {
     fn clone(&self) -> Self {
-        if self.live == self.e.len() { return OMap { e: self.e.clone(), tab: self.tab.clone(), live: self.live, head: 0 }; }
-        let mut m = OMap { e: self.e.iter().filter(|x| x.is_some()).cloned().collect(), tab: vec![], live: self.live, head: 0 };
+        if self.live == self.e.len() { return Table { e: self.e.clone(), tab: self.tab.clone(), live: self.live, head: 0 }; }
+        let mut m = Table { e: self.e.iter().filter(|x| x.is_some()).cloned().collect(), tab: vec![], live: self.live, head: 0 };
         if m.e.len() > FEW { m.build(); }
         m
     }

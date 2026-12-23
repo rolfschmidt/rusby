@@ -25,10 +25,10 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Integers | Plain `i64`, a result that does not fit becomes a `BigInt` (`src/bigint.rs`) and goes back as soon as it fits. Vector components stay at 64 bits, an overflow raises an error |
 | Helper files | `helper.rsb` one level above the script is loaded first, then the one next to it. `require` prefers `.rb` over `.rsb` and never runs the tests of the other file |
 | Dependencies | No crates |
-| Documentation | Every helper has an entry with example and return value in the reference of the README. `rusby doc NAME` searches it, a test checks the examples |
+| Documentation | Every helper has an entry with example and return value in the reference of the README. `rusby doc NAME` searches it, a test checks the examples. Benchmark, contributing and license stay at the end of the README |
 | Errors | Show the source line with a mark. A missing `end` names the open block, uncaught errors show the call chain, unknown names get a suggestion |
 | License | MIT. Contributions are unlikely to be accepted, nothing that makes the language slower in general |
-| Benchmark | The days in the repository `advent-of-prompt`, compared with the latest stable Ruby only. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself |
+| Benchmark | The days in the repository `advent-of-prompt`, compared with the latest stable Ruby only. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself. The README only shows the overall factor, update it after every full run |
 
 ## Layout
 
@@ -54,6 +54,8 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - `exec` runs statements whose value nobody needs.
 - Frequent core methods with at most one argument have a short way in `src/hot.rs`. It only looks at receiver and argument, so no reference counts change. Everything else goes through `src/builtins.rs`.
 - Expressions of integers, attributes and list entries are calculated in one go (`calc` in `src/interp.rs`). It has no side effects, so it can give up at any point.
+- A copied hash or set shares its content until one of the two changes (`OMap`).
+- `map[y][x]` and `list[i] += n` work on the entry in place (`nested`, `op_entry`).
 - Taking elements off the front of a list only moves its start (`src/list.rs`).
 - Operators have short ways too, until a script defines one for a built-in type (`redef`).
 - `return x` and `next x` at the end of a body become plain values, guards like `next if a` become a branch (`tail` in the parser).
@@ -69,7 +71,7 @@ Measure with `perf` before adding another one.
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt` and `search.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt` and `copies.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`
