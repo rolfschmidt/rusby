@@ -106,7 +106,7 @@ impl Interp {
         for x in l { if !skip { if let Some(m) = x.methods.borrow().get(&name) { return Some(m.clone()); } } if after == Some(x.id) { skip = false; } }
         None
     }
-    #[inline] pub fn key_of(&self, v: &Value) -> u32 { match v { Class(c) => c.id | SINGLETON, _ => self.class_of(v).id } }
+    #[inline] pub fn key_of(&self, v: &Value) -> u32 { match v { Obj(o) => o.class.id, Class(c) => c.id | SINGLETON, _ => self.class_of(v).id } }
     pub fn find(&self, v: &Value, name: Id) -> Option<Rc<Method>> { self.lookup(self.key_of(v), v, self.class_of(v), name) }
     /// Value of an attribute or a field of a Struct, read without a call.
     #[inline] pub fn attr(&self, v: &Value, c: &Call) -> Option<Value> {
@@ -175,6 +175,15 @@ impl Interp {
                 let e = match res { Ok(v) => return Ok(v), Err(e) => e };
                 if let Ctrl::Raise(Obj(o)) = &*e { if c.body.line < SYSTEM { self.trace(o, Value::string(match r { Class(k) => format!("{}.{}", k.name.str(), m.name.str()), _ if m.cref.id == 0 => m.name.str().to_string(), _ => format!("{}#{}", m.cref.name.str(), m.name.str()) })); } }
                 end_return(Err(e), fr.id)
+    }
+    /// `r.name = v`, attributes and fields of a Struct without a call.
+    fn attr_set(&self, r: &Value, b: &(Node, Node, Site, Id), name: Id, v: Value) -> Res<()> {
+        if let Obj(o) = r {
+            if b.2.key.get() != (self.key_of(r), self.ver.get()) { self.find_site(r, name, &b.2); }
+            let s = match &*b.2.m.borrow() { Some(m) => if let MBody::Set(s) = &m.body { Some(*s) } else { None }, None => if o.class.has_field(b.3) { Some(b.3) } else { None } };
+            if let Some(s) = s { o.set(s, v); return Ok(()); }
+        }
+        self.send(r, name, &[v], None).map(|_| ())
     }
     pub fn iv_set(&self, r: &Value, s: Id, v: Value) -> Res<()> {
         match r {
@@ -442,6 +451,7 @@ impl Interp {
             }
         }
         if let Some(m) = self.find_site(r, Sym2(s::op_idx), site) { return self.invoke(&m, r, &[i], None); }
+        if let (Obj(o), Int(n)) = (r, &i) { if let Some(f) = o.class.struct_fields() { return Ok(f.get(*n as usize).map_or(Nil, |x| o.get(*x))); } }
         self.core_call(r, Sym2(s::op_idx), &[i], None)
     }
     pub fn hash_default(&self, r: &Value, h: &HashObj, k: &Value) -> Res { let p = h.def_proc.borrow().clone(); if let Some(p) = p { return self.call(&p, &[r.clone(), k.clone()]); } Ok(h.def.borrow().clone()) }
@@ -458,7 +468,7 @@ impl Interp {
                 if let Vec2(x) = &v { x.frozen.set(true); }
                 fr.cref.consts.borrow_mut().insert(*s, v); self.bump();
             }
-            N::AttrAsgn(b, n, safe) => { let r = self.eval(&b.0, env, fr)?; if *safe && matches!(r, Nil) { return Ok(()); } self.send(&r, *n, &[v], None)?; }
+            N::AttrAsgn(b, n, safe) => { let r = self.eval(&b.0, env, fr)?; if *safe && matches!(r, Nil) { return Ok(()); } self.attr_set(&r, b, *n, v)?; }
             N::IdxAsgn(b) if one(&b.1) => { let r = self.eval(&b.0, env, fr)?; let k = self.eval(&b.1[0], env, fr)?; self.put(&r, k, v)?; }
             N::IdxAsgn(b) => { let r = self.eval(&b.0, env, fr)?; let mut a = self.args(&b.1, env, fr)?; a.push(v); self.idx_set(&r, a)?; }
             N::MLhs(l) => self.destructure(l, v, env, fr)?,
@@ -515,8 +525,8 @@ impl Interp {
             }
             N::AttrAsgn(b, n, safe) => {
                 let r = self.eval(&b.0, env, fr)?; if *safe && matches!(r, Nil) { return Ok(Nil); }
-                let g = n.str(); let cur = self.send(&r, intern(&g[..g.len() - 1]), &[], None)?;
-                let (o, v) = get(cur, f)?; if let Some(v) = v { self.send(&r, *n, &[v.clone()], None)?; return Ok(v); } Ok(o)
+                let cur = self.send(&r, b.3, &[], None)?;
+                let (o, v) = get(cur, f)?; if let Some(v) = v { self.attr_set(&r, b, *n, v.clone())?; return Ok(v); } Ok(o)
             }
             _ => {
                 let cur = match &t.k {
@@ -781,7 +791,8 @@ impl Interp {
             N::Range(a, b, x) => { let a = self.opt(a, env, fr)?; let b = self.opt(b, env, fr)?; Ok(Range(Rc::new((a, b, *x)))) }
             N::MAsgn(l, v) => { let v = self.eval(v, env, fr)?; self.destructure(l, v.clone(), env, fr)?; Ok(v) }
             N::MLhs(_) => Ok(Nil),
-            N::AttrAsgn(b, name, safe) => { let r = self.eval(&b.0, env, fr)?; if *safe && matches!(r, Nil) { return Ok(Nil); } let v = self.eval(&b.1, env, fr)?; self.mark(n); self.send(&r, *name, std::slice::from_ref(&v), None)?; Ok(v) }
+            N::AttrAsgn(b, name, safe) => { let r = self.eval(&b.0, env, fr)?; if *safe && matches!(r, Nil) { return Ok(Nil); } let v = self.eval(&b.1, env, fr)?; self.mark(n); self.attr_set(&r, b, *name, v.clone())?; Ok(v) }
+            N::IdxAsgn(b) if one(&b.1) => { let r = self.eval(&b.0, env, fr)?; let k = self.eval(&b.1[0], env, fr)?; let v = self.eval(&b.2, env, fr)?; self.mark(n); self.put(&r, k, v.clone())?; Ok(v) }
             N::IdxAsgn(b) => { let r = self.eval(&b.0, env, fr)?; let mut a = self.args(&b.1, env, fr)?; let v = self.eval(&b.2, env, fr)?; a.push(v.clone()); self.mark(n); self.idx_set(&r, a)?; Ok(v) }
             N::OpAsgn(b, op) => {
                 let kind = match op.0 { s::op_add => Some(Op::Add), s::op_sub => Some(Op::Sub), s::op_mul => Some(Op::Mul), s::op_div => Some(Op::Div), s::op_mod => Some(Op::Mod), s::op_shl => Some(Op::Shl), s::op_shr => Some(Op::Shr), s::op_and => Some(Op::And), s::op_or => Some(Op::Or), s::op_xor => Some(Op::Xor), _ => None };

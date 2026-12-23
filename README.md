@@ -1074,25 +1074,25 @@ These work as in Ruby or Rails. Operators are not listed.
 
 ## Benchmark
 
-With practically the same code, rusby is on average about 1.8 times as fast as Ruby 4.0.10. Compared are the Ruby
+With practically the same code, rusby is on average about 2.6 times as fast as Ruby 4.0.10. Compared are the Ruby
 solutions in [advent-of-code](https://github.com/rolfschmidt/advent-of-code) with their ports in
 [advent-of-prompt](https://github.com/rolfschmidt/advent-of-prompt).
 
 | Year | Parts | Ruby | rusby | Factor |
 |:----:|------:|-----:|------:|-------:|
-| 2026 | 23 | 88.4 s | 11.4 s | 7.7x |
-| 2025 | 23 | 33.1 s | 14.7 s | 2.3x |
-| 2024 | 48 | 148.3 s | 61.3 s | 2.4x |
-| 2023 | 45 | 110.1 s | 69.2 s | 1.6x |
-| 2022 | 49 | 147.5 s | 127.3 s | 1.2x |
-| 2019 | 32 | 63.8 s | 55.1 s | 1.2x |
-| 2018 | 27 | 85.4 s | 46.7 s | 1.8x |
-| 2017 | 48 | 113.0 s | 68.4 s | 1.7x |
-| 2015 | 49 | 117.3 s | 49.3 s | 2.4x |
-| **All** | **344** | **906.8 s** | **503.3 s** | **1.8x** |
+| 2026 | 23 | 101.5 s | 11.1 s | 9.1x |
+| 2025 | 23 | 39.9 s | 11.9 s | 3.3x |
+| 2024 | 48 | 177.7 s | 42.6 s | 4.2x |
+| 2023 | 45 | 118.2 s | 49.2 s | 2.4x |
+| 2022 | 49 | 155.4 s | 101.5 s | 1.5x |
+| 2019 | 32 | 68.9 s | 40.3 s | 1.7x |
+| 2018 | 27 | 89.4 s | 32.9 s | 2.7x |
+| 2017 | 48 | 115.7 s | 53.8 s | 2.2x |
+| 2015 | 49 | 122.7 s | 39.7 s | 3.1x |
+| **All** | **344** | **989.3 s** | **383.1 s** | **2.6x** |
 
-Measured in December 2026. Parts that take longer than a minute in one of the two are left out. Single parts differ a
-lot, some are still slower than in Ruby.
+Measured in December 2026, times vary by about 10 % between runs. Parts that take longer than a minute in one of the
+two are left out. Single parts differ a lot, a few are still slower than in Ruby.
 
 ## Contributing
 

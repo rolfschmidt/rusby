@@ -93,12 +93,12 @@ pub struct ClassT {
     pub id: u32, pub name: Id, pub sup: Option<Rc<ClassT>>, pub module: bool, pub outer: Option<Rc<ClassT>>,
     pub methods: RefCell<FxMap<Id, Rc<Method>>>, pub smethods: RefCell<FxMap<Id, Rc<Method>>>,
     pub incs: RefCell<Vec<Rc<ClassT>>>, pub exts: RefCell<Vec<Rc<ClassT>>>, pub consts: RefCell<FxMap<Id, Value>>,
-    pub iv: RefCell<Vec<(Id, Value)>>, pub cv: RefCell<FxMap<Id, Value>>, pub fields: RefCell<Option<Vec<Id>>>, pub kw_init: Cell<bool>,
+    pub iv: RefCell<Vec<(Id, Value)>>, pub cv: RefCell<FxMap<Id, Value>>, pub fields: RefCell<Option<Rc<Vec<Id>>>>, pub kw_init: Cell<bool>,
 }
 impl ClassT {
     pub fn is_a(&self, id: u32) -> bool { self.id == id || self.incs.borrow().iter().any(|i| i.is_a(id)) || self.sup.as_ref().map_or(false, |s| s.is_a(id)) }
     pub fn has_field(&self, n: Id) -> bool { self.fields.borrow().as_ref().map_or(false, |f| f.contains(&n)) || self.sup.as_ref().map_or(false, |s| s.has_field(n)) }
-    pub fn struct_fields(&self) -> Option<Vec<Id>> { self.fields.borrow().clone().or_else(|| self.sup.as_ref().and_then(|s| s.struct_fields())) }
+    pub fn struct_fields(&self) -> Option<Rc<Vec<Id>>> { self.fields.borrow().clone().or_else(|| self.sup.as_ref().and_then(|s| s.struct_fields())) }
 }
 
 /// Local variables of a method or block. A few fit right into the structure, that saves a second allocation per call.
@@ -326,7 +326,7 @@ impl Hash for Value {
             Hash(m) | Set(m) => { let m = m.m.borrow(); let mut t = 0u64; for (k, v) in m.iter() { let mut f = Fx::default(); k.hash(&mut f); v.hash(&mut f); t = t.wrapping_add(f.finish()); } h.write_u64(t) }
             Vec2(v) => if let (Num::I(x), Num::I(y)) = (v.x.get(), v.y.get()) { h.write_i64(x); h.write_i64(y) } else { v.x.get().v().hash(h); v.y.get().v().hash(h) },
             Range(r) => { r.0.hash(h); r.1.hash(h) }
-            Obj(o) => if let Some(f) = o.class.struct_fields() { for f in f { o.get(f).hash(h) } } else { h.write_usize(Rc::as_ptr(o) as usize) },
+            Obj(o) => if let Some(f) = o.class.struct_fields() { for f in f.iter() { o.get(*f).hash(h) } } else { h.write_usize(Rc::as_ptr(o) as usize) },
             Class(c) => h.write_u64(c.id as u64), Proc(p) => h.write_usize(Rc::as_ptr(p) as usize), Heap(p) => h.write_usize(Rc::as_ptr(p) as usize),
             Regex(r) => h.write(r.src.as_bytes()), Enum(e) => h.write_usize(Rc::as_ptr(e) as usize), Match(e) => h.write_usize(Rc::as_ptr(e) as usize), Z3(e) => h.write_usize(Rc::as_ptr(e) as usize), Big(b) => b.hash(h), Dec(d) => d.hash(h),
         }

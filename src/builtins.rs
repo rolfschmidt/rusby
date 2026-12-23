@@ -37,7 +37,7 @@ fn radix(n: i64, b: i64) -> String {
     let (mut m, b, mut o, mut p) = (n.unsigned_abs(), b as u64, [0u8; 65], 65);
     if b == 2 { while m > 0 { p -= 1; o[p] = b'0' + (m & 1) as u8; m >>= 1; } } else { while m > 0 { p -= 1; o[p] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(m % b) as usize]; m /= b; } }
     if n < 0 { p -= 1; o[p] = b'-'; }
-    String::from_utf8_lossy(&o[p..]).into_owned()
+    std::str::from_utf8(&o[p..]).unwrap().to_string()
 }
 fn tr_set(p: &str) -> (bool, Vec<char>) {
     let c: Vec<char> = p.chars().collect(); let neg = c.len() > 1 && c[0] == '^'; let c = if neg { &c[1..] } else { &c[..] };
@@ -803,8 +803,8 @@ impl Interp {
         if o.class.is_a(k::EXC as u32) { match n.0 { s::initialize => { o.set(Sym2(s::message), a.get(0).cloned().unwrap_or_else(|| Value::str(&o.class.name.str()))); ok!(Nil) } s::message | s::full_message => ok!(Value::string(self.to_s(&o.get(Sym2(s::message)))?)), s::backtrace => ok!(Value::arr(vec![Value::string(format!("line {}", if let Int(l) = o.get(intern("line")) { crate::errors::line_of(l as u32) } else { 0 }))])), _ => {} } }
         if let Some(f) = o.class.struct_fields() {
             match n.0 {
-                s::initialize => { let (p, kw) = self.opts(a); if let (Some(h), true) = (&kw, p.is_empty()) { for x in &f { o.set(*x, h.m.borrow().get(&Sym(*x)).cloned().unwrap_or(Nil)); } } else { if a.len() > f.len() { return self.err("ArgumentError", "struct size differs"); } for (i, x) in f.iter().enumerate() { o.set(*x, a.get(i).cloned().unwrap_or(Nil)); } } ok!(Nil) }
-                s::to_a | s::values | s::deconstruct => ok!(Value::arr(f.iter().map(|x| o.get(*x)).collect())), s::members => ok!(Value::arr(f.iter().map(|x| Sym(*x)).collect())), s::to_h => { let mut m = OMap::default(); for x in &f { m.insert(Sym(*x), o.get(*x)); } ok!(Value::hash(m)) }
+                s::initialize => { let (p, kw) = self.opts(a); if let (Some(h), true) = (&kw, p.is_empty()) { for x in f.iter() { o.set(*x, h.m.borrow().get(&Sym(*x)).cloned().unwrap_or(Nil)); } } else { if a.len() > f.len() { return self.err("ArgumentError", "struct size differs"); } for (i, x) in f.iter().enumerate() { o.set(*x, a.get(i).cloned().unwrap_or(Nil)); } } ok!(Nil) }
+                s::to_a | s::values | s::deconstruct => ok!(Value::arr(f.iter().map(|x| o.get(*x)).collect())), s::members => ok!(Value::arr(f.iter().map(|x| Sym(*x)).collect())), s::to_h => { let mut m = OMap::default(); for x in f.iter() { m.insert(Sym(*x), o.get(*x)); } ok!(Value::hash(m)) }
                 s::op_idx => ok!(match &a[0] { Int(i) => f.get(*i as usize).map_or(Nil, |x| o.get(*x)), x => o.get(intern(&self.strg(Some(x))?)) }), s::op_idxset => { let k = match &a[0] { Int(i) => f[*i as usize], x => intern(&self.strg(Some(x))?) }; o.set(k, a[1].clone()); ok!(a[1].clone()) }
                 s::to_vec if f.len() == 2 => ok!(Value::vec2(Num::of(&o.get(f[0])).unwrap_or(Num::I(0)), Num::of(&o.get(f[1])).unwrap_or(Num::I(0)))),
                 _ => { if a.is_empty() && f.contains(&n) { ok!(o.get(n)) } if a.len() == 1 { let m = n.str(); if let Some(m) = m.strip_suffix('=') { let k = intern(m); if f.contains(&k) { o.set(k, a[0].clone()); ok!(a[0].clone()) } } } }
@@ -827,7 +827,7 @@ impl Interp {
                     k::VEC => { let (Some(x), Some(y)) = (a.get(0).and_then(Num::of), a.get(1).and_then(Num::of)) else { return self.err("TypeError", "Vector.new needs two numbers") }; Value::vec2(x, y) }
                     k::HEAP => { let cmp = match (b, a.get(0)) { (Some(b), _) => Some(b.clone()), (_, Some(Sym(x))) => Some(Rc::new(ProcT { body: PBody::Sym(*x), env: None, frame: None, lambda: true, tag: 0, spare: RefCell::new(None) })), _ => None }; let keyed = cmp.as_ref().and_then(heap_key); Heap(Rc::new(HeapObj { v: RefCell::new(vec![]), keys: RefCell::new(vec![]), cmp, keyed })) }
                     k::RANGE => Range(Rc::new((a[0].clone(), a[1].clone(), a.get(2).map_or(false, |x| x.truthy())))), k::PROC => Proc(self.need(b)?.clone()), k::REGEX => return Ok(Some(self.regex(&self.strg(a.get(0))?, "")?)),
-                    k::STRUCT => { let (p, _) = self.opts(a); let cl = self.make_class(intern(""), c.clone()); let mut f = vec![]; for x in p { f.push(intern(&self.strg(Some(x))?)); } *cl.fields.borrow_mut() = Some(f); let v = Class(cl.clone()); if let Some(b) = b { self.call_self(b, &v, Some(cl), &[])?; } v }
+                    k::STRUCT => { let (p, _) = self.opts(a); let cl = self.make_class(intern(""), c.clone()); let mut f = vec![]; for x in p { f.push(intern(&self.strg(Some(x))?)); } *cl.fields.borrow_mut() = Some(Rc::new(f)); let v = Class(cl.clone()); if let Some(b) = b { self.call_self(b, &v, Some(cl), &[])?; } v }
                     k::CLASS => { let sup = match a.get(0) { Some(Class(c)) => c.clone(), _ => self.core[0].clone() }; let cl = self.make_class(intern(""), sup); let v = Class(cl.clone()); if let Some(b) = b { self.call_self(b, &v, Some(cl), &[])?; } v }
                     901 | 902 => self.z3_new(id == 902)?,
                     _ if c.module => return self.no_method(r, n),

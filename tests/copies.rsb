@@ -57,3 +57,31 @@ w = (1..20).to_a
 w.unshift(5)
 p w
 puts copy.keys.count, copy.values.size, [4, 5].size
+class Acc
+  attr_accessor :n, :log
+  attr_reader :m
+  def initialize; @n = 1; @m = 5; @log = []; end
+  def m=(v); @m = v * 2; end
+  def go; self.n = 7; self.m = 4; self.n += 1; [n, m]; end
+end
+o = Acc.new
+p o.go, (o.n = 3), (o.m = 1), o.m, o.n
+o.n += 2
+o.log += [1]
+o.n, o.m = 8, 9
+p o.n, o.m, o.log
+Pt = Struct.new(:x, :y) do
+  def up; self.y -= 1; self.x = 9; self; end
+end
+t = Pt.new(1, 2)
+t.up.y -= 5
+t.x += 1
+t[1] += 100
+p t[0], t[1], t[2 - 1], t == Pt.new(10, 96), { t => 1 }[Pt.new(10, 96)]
+begin
+  o.zz = 1
+rescue NoMethodError
+  puts 'no zz='
+end
+z = [[1, 2].map { |g| o.log[g] = g * 2 }, o.log]
+p z, 255.to_s(2), -5.to_s(3), 0.to_s(2)

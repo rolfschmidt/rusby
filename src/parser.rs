@@ -203,7 +203,7 @@ impl Parser {
                 match c.recv {
                     None if c.args.is_empty() => { let (d, i) = self.declare(&c.name.str()); N::LAsgn(d, i, ph) }
                     Some(r) if c.name.0 == s::op_idx => N::IdxAsgn(Box::new((r, c.args, *ph))),
-                    Some(r) if c.args.is_empty() => N::AttrAsgn(Box::new((r, *ph)), intern(&format!("{}=", c.name.str())), c.safe),
+                    Some(r) if c.args.is_empty() => N::AttrAsgn(Box::new((r, *ph, Site::default(), c.name)), intern(&format!("{}=", c.name.str())), c.safe),
                     _ => return self.fail(line, "cannot assign to this expression"),
                 }
             }

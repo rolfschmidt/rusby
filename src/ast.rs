@@ -34,7 +34,8 @@ pub enum N {
     If(Box<(Node, Node, Node)>), While { cond: Box<Node>, body: Box<Node>, neg: bool, post: bool, fast: std::cell::OnceCell<Option<crate::intloop::IntLoop>> },
     Case(Option<Box<Node>>, Vec<(Vec<Node>, Node)>, Box<Node>),
     Seq(Vec<Node>), MAsgn(Vec<Node>, Box<Node>), MLhs(Vec<Node>), Placeholder,
-    AttrAsgn(Box<(Node, Node)>, Id, bool), IdxAsgn(Box<(Node, Vec<Node>, Node)>),
+    /// Receiver, value and the name without `=`, then the name with it
+    AttrAsgn(Box<(Node, Node, Site, Id)>, Id, bool), IdxAsgn(Box<(Node, Vec<Node>, Node)>),
     OpAsgn(Box<(Node, Node)>, Id), OrAsgn(Box<(Node, Node)>), AndAsgn(Box<(Node, Node)>),
     Begin { body: Box<Node>, rescues: Vec<(Vec<Node>, Option<Box<Node>>, Node)>, els: Option<Box<Node>>, ens: Option<Box<Node>> },
     Break(Option<Box<Node>>, bool), Next(Option<Box<Node>>, bool), Return(Option<Box<Node>>), Redo, Retry,
