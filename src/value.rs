@@ -2,6 +2,7 @@
 use crate::ast::Code;
 use crate::interp::Interp;
 use crate::regex::Regex as RegexT;
+use crate::text::Text;
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
@@ -51,7 +52,7 @@ impl Num {
 }
 pub struct Vec2T { pub x: Cell<Num>, pub y: Cell<Num>, pub frozen: Cell<bool> }
 
-pub struct StrT { pub s: RefCell<String>, ascii: Cell<u8>, pub frozen: Cell<bool>, hash: Cell<u64> }
+pub struct StrT { pub s: RefCell<Text>, ascii: Cell<u8>, pub frozen: Cell<bool>, hash: Cell<u64> }
 impl StrT {
     pub fn is_ascii(&self) -> bool { if self.ascii.get() == 0 { self.ascii.set(if self.s.borrow().is_ascii() { 1 } else { 2 }); } self.ascii.get() == 1 }
     /// Has to be called after every change.
@@ -100,13 +101,14 @@ pub struct ClassT {
     pub iv: RefCell<Vec<(Id, Value)>>, pub cv: RefCell<FxMap<Id, Value>>, pub fields: RefCell<Option<Rc<Vec<Id>>>>, pub kw_init: Cell<bool>,
     /// `initialize` and the state of all methods for which it was looked up, if `new` does nothing else but call it
     pub init: RefCell<(u32, Option<Rc<Method>>)>, /// number of attributes of the last new object
-    pub width: Cell<usize>,
+    pub width: Cell<usize>, /// 1 if `is_struct` has said no
+    pub plain: Cell<usize>,
 }
 impl ClassT {
-    pub const ID: usize = std::mem::offset_of!(ClassT, id);
+    pub const ID: usize = std::mem::offset_of!(ClassT, id); pub const PLAIN: usize = std::mem::offset_of!(ClassT, plain);
     pub fn is_a(&self, id: u32) -> bool { self.id == id || self.incs.borrow().iter().any(|i| i.is_a(id)) || self.sup.as_ref().map_or(false, |s| s.is_a(id)) }
     pub fn has_field(&self, n: Id) -> bool { self.fields.borrow().as_ref().map_or(false, |f| f.contains(&n)) || self.sup.as_ref().map_or(false, |s| s.has_field(n)) }
-    pub fn is_struct(&self) -> bool { self.fields.borrow().is_some() || self.sup.as_ref().map_or(false, |s| s.is_struct()) }
+    pub fn is_struct(&self) -> bool { let r = self.fields.borrow().is_some() || self.sup.as_ref().map_or(false, |s| s.is_struct()); self.plain.set(!r as usize); r }
     pub fn struct_fields(&self) -> Option<Rc<Vec<Id>>> { self.fields.borrow().clone().or_else(|| self.sup.as_ref().and_then(|s| s.struct_fields())) }
 }
 
@@ -285,17 +287,7 @@ impl Table {
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &(Value, Value)> { self.e.iter().flatten() }
 }
 #[inline(always)] fn same_vec(a: &Vec2T, b: &Vec2T) -> bool { if let (Num::I(ax), Num::I(ay), Num::I(bx), Num::I(by)) = (a.x.get(), a.y.get(), b.x.get(), b.y.get()) { ax == bx && ay == by } else { a.x.get().v() == b.x.get().v() && a.y.get().v() == b.y.get().v() } }
-#[inline(always)] fn same_str(a: &Rc<StrT>, b: &Rc<StrT>) -> bool { Rc::ptr_eq(a, b) || same_text(a.s.borrow().as_bytes(), b.s.borrow().as_bytes()) }
-/// Compares short texts right here instead of calling the C library.
-#[inline(always)] pub fn same_text(a: &[u8], b: &[u8]) -> bool {
-    let n = a.len(); if n != b.len() { return false; } let (p, q) = (a.as_ptr(), b.as_ptr());
-    unsafe { match n {
-        0 => true, 1..=3 => *p == *q && *p.add(n - 1) == *q.add(n - 1) && *p.add(n / 2) == *q.add(n / 2),
-        4..=7 => (p as *const u32).read_unaligned() == (q as *const u32).read_unaligned() && (p.add(n - 4) as *const u32).read_unaligned() == (q.add(n - 4) as *const u32).read_unaligned(),
-        8..=16 => (p as *const u64).read_unaligned() == (q as *const u64).read_unaligned() && (p.add(n - 8) as *const u64).read_unaligned() == (q.add(n - 8) as *const u64).read_unaligned(),
-        _ => a == b,
-    } }
-}
+#[inline(always)] fn same_str(a: &Rc<StrT>, b: &Rc<StrT>) -> bool { Rc::ptr_eq(a, b) || a.s.borrow().same(&b.s.borrow()) }
 /// The entries as plain words, kind and content by turns.
 #[inline(always)] pub fn words(l: &[Value]) -> &[u64] { unsafe { std::slice::from_raw_parts(l.as_ptr() as *const u64, l.len() * 2) } }
 /// Work on lists of plain values, two entries per register. Kind and content are treated alike, because sorting them out takes
@@ -401,10 +393,10 @@ impl Value {
             let mut i = 0; loop { let (j, look) = wide::eight(&words(l)[i * 2..], kind_of(a), *n); i += j; if !look { break; } if let Some(p) = l[i..i + 8].iter().position(one) { return Some(i + p); } i += 8; }
             return l[i..].iter().position(one).map(|p| p + i);
         }
-        if let Str(t) = a { let b = t.s.borrow(); return l.iter().position(|x| matches!(x, Str(y) if Rc::ptr_eq(y, t) || same_text(y.s.borrow().as_bytes(), b.as_bytes()))); }
+        if let Str(t) = a { let b = t.s.borrow(); return l.iter().position(|x| matches!(x, Str(y) if Rc::ptr_eq(y, t) || y.s.borrow().same(&b))); }
         l.iter().position(|x| x == a)
     }
-    pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().clone() } else { String::new() } }
+    pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().to_string() } else { String::new() } }
     #[inline(always)] pub fn plain(&self) -> bool { matches!(self, Nil | Int(_) | Bool(_) | Float(_) | Sym(_)) }
     /// `*self = v`, but the old value is only read if it has to be dropped.
     #[inline(always)] pub fn assign(&mut self, v: Value) { if self.plain() { unsafe { std::ptr::write(self, v) } } else { std::mem::replace(self, v).discard() } }
@@ -414,12 +406,12 @@ impl Value {
     pub fn count_works() -> bool { let r = Rc::new(RefCell::new(crate::list::List::default())); let v = Arr(r.clone()); let w = v.clone(); let up = Rc::strong_count(&r) == 3; w.discard(); up && Rc::strong_count(&r) == 2 }
     /// String that can be shared because nobody may change it.
     pub fn frozen(x: &str) -> Value { let v = Value::str(x); if let Str(s) = &v { s.frozen.set(true); } v }
-    pub fn str(x: &str) -> Value { Value::string(x.to_string()) }
-    pub fn string(x: String) -> Value { Str(Rc::new(StrT { s: RefCell::new(x), ascii: Cell::new(0), frozen: Cell::new(false), hash: Cell::new(0) })) }
+    pub fn str(x: &str) -> Value { Value::string(x) }
+    pub fn string(x: impl Into<Text>) -> Value { Str(Rc::new(StrT { s: RefCell::new(x.into()), ascii: Cell::new(0), frozen: Cell::new(false), hash: Cell::new(0) })) }
     /// Text that is known to be plain ASCII, saves looking at it later.
-    pub fn ascii(x: String) -> Value { debug_assert!(x.is_ascii()); let v = Value::string(x); if let Str(s) = &v { s.ascii.set(1); } v }
+    pub fn ascii(x: impl Into<Text>) -> Value { let v = Value::string(x); if let Str(s) = &v { s.ascii.set(1); } v }
     /// A piece of `of`.
-    pub fn part(x: String, of: &StrT) -> Value { if of.is_ascii() { Value::ascii(x) } else { Value::string(x) } }
+    pub fn part(x: impl Into<Text>, of: &StrT) -> Value { if of.is_ascii() { Value::ascii(x) } else { Value::string(x) } }
     pub fn arr(v: Vec<Value>) -> Value { Arr(Rc::new(RefCell::new(v.into()))) }
     pub fn hash(m: OMap) -> Value { Hash(Rc::new(HashObj::new(m, false))) }
     pub fn set(m: OMap) -> Value { Set(Rc::new(HashObj::new(m, false))) }
@@ -454,7 +446,7 @@ impl Hash for Value {
         match self {
             Nil => h.write_u64(1), Bool(b) => h.write_u64(2 + *b as u64), Int(i) => h.write_i64(*i),
             Float(f) => if f.fract() == 0.0 && f.abs() < 9e15 { h.write_i64(*f as i64) } else { h.write_u64(f.to_bits()) },
-            Sym(x) => h.write_u64(x.0 as u64 + 0x1_0000_0000), Str(x) => { let mut c = x.hash.get(); if c == 0 { let b = x.s.borrow(); let mut f = Fx::default(); f.write(b.as_bytes()); f.write_u64(b.len() as u64); c = f.finish() | 1; x.hash.set(c); } h.write_u64(c) }
+            Sym(x) => h.write_u64(x.0 as u64 + 0x1_0000_0000), Str(x) => { let mut c = x.hash.get(); if c == 0 { let b = x.s.borrow(); let mut f = Fx::default(); match b.short() { Some(w) => for x in w { f.write_u64(x); }, None => { f.write(b.as_bytes()); f.write_u64(b.len() as u64); } } c = f.finish() | 1; x.hash.set(c); } h.write_u64(c) }
             Arr(a) => { let a = a.borrow(); h.write_u64(a.len() as u64 + 77); for x in a.iter() { x.hash(h); } }
             Hash(m) | Set(m) => { let m = m.m.borrow(); let mut t = 0u64; for (k, v) in m.iter() { let mut f = Fx::default(); k.hash(&mut f); v.hash(&mut f); t = t.wrapping_add(f.finish()); } h.write_u64(t) }
             Vec2(v) => if let (Num::I(x), Num::I(y)) = (v.x.get(), v.y.get()) { h.write_i64(x); h.write_i64(y) } else { v.x.get().v().hash(h); v.y.get().v().hash(h) },

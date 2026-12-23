@@ -1,0 +1,60 @@
+# compared with Ruby: texts around the length that needs memory of its own, sums of slices, objects compared with ==
+def build(n) = (1..n).map { |i| ('a'.ord + i % 26).chr }.join
+texts = [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 22, 23, 24, 25, 40].map { |n| build(n) }
+p texts.map(&:size), texts.map { |t| texts.map { |u| (t + 'x') == (u.dup << 'x') ? 1 : 0 }.join }
+p texts.map { |t| [t.dup.concat('é').size, t.upcase, t.reverse[0, 5], t.sub('d', 'DDDDDDDDDDDDDDDDDDDDDDDD').size, t[1..], t[-3..], t.index('e'), t.hash == t.dup.hash] }
+h = {}
+texts.each { |t| h[t] = t.size; h[t + '!'] = -t.size }
+p texts.map { |t| [h[t.dup], h["#{t}!"], h["#{t}?"]] }, h.size
+s = ''
+40.times { |i| s << (i % 10).to_s; s.sub!('9', '-') if i == 30 }
+p s, s.size, s.dup.clear, s.size
+t = 'short'
+u = t
+u << ' text that gets long enough'
+p t, t.equal?(u), t.size
+t.replace('x')
+p u, t.frozen?, "#{t}y", t * 30, (t * 30).size, [t * 23, t * 24].uniq.size, (t * 24).delete('x').size
+w = 'äöüß€'
+p w.size, w.bytes.size, (w * 5).size, w[1], w[-1], (w + 'abc').reverse, w.chars, (w * 4)[3..5], w.index('ß'), w == w.dup, w <=> 'zz'
+500.times { |i| s = "#{i}_#{i * 1000}_#{'q' * (i % 30)}"; h[s] = i; h[s] += 1 }
+p h.size, h["499_499000_#{'q' * 19}"], s, s.split('_'), (-5..5).map(&:to_s), [2**62, -2**62, 10**18].map(&:to_s), [255, -255, 0].map { |x| [x.to_s(2), x.to_s(16), x.to_s(36)] }
+p %w[b a c].sort, texts.sort.first(3), texts.max.size, 'a'.succ, ('a'..'e').to_a, 'abc'.tr('a-c', 'x-z'), 'Hello World'.swapcase, 'a,b,,c'.split(','), 'x'.ord, 'title'.capitalize.center(30, '*')
+# sums of slices, with changes in between
+l = (0..199).map { |i| i * 3 - 100 }
+out = []
+400.times do |i|
+  a = i % 150
+  out << l[a..a + 49].sum << l[a, 40].sum << l[a...a + 20].sum
+  l[a] = i if i % 50 == 7
+  l << i if i % 60 == 9
+  l.shift if i % 70 == 11
+  l.pop if i % 80 == 13
+  l[3] += 1 if i % 90 == 17
+  l.insert(5, 1) if i == 200
+  l.delete_at(9) if i == 210
+  l.reverse! if i == 220
+  l.map! { |x| x + 1 } if i == 230
+  l.sort! if i == 240
+  l[7], l[8] = l[8], l[7] if i == 250
+  l.concat([5, 6]) if i == 260
+  l.fill(2) if i == 390
+end
+p out.sum, out.last(4), out.each_slice(30).map(&:sum)
+m = [2**60] * 100
+f = (1..100).map { |x| x + 0.5 }
+400.times { |i| out = [m[0..i % 100].sum, f[0..i % 50 + 20].sum, f[1, 30].sum] }
+p out
+# objects
+class Obj; attr_accessor :v; def initialize(v); @v = v; end; end
+class Eq2 < Obj; def ==(o) = o.is_a?(Obj) && v == o.v; end
+St = Struct.new(:v)
+objs = [Obj.new(1), Obj.new(1), Eq2.new(1), Eq2.new(1), St.new(1), St.new(1), nil, 1, 'a']
+hits = nil
+400.times { hits = objs.map { |a| objs.map { |b| (a == b ? 1 : 0) + (a != b ? 2 : 0) }.join } }
+p hits
+400.times { |i| hits = objs.first(2).map { |a| [a == Obj.new(1), a != objs[i % 2], a == a, (a if a == objs[0]).nil?] } }
+p hits
+class Obj; def ==(o) = true; end
+400.times { hits = objs.reject { |a| a == 1 && !a.is_a?(Obj) }.map { |a| objs.map { |b| a == b ? 1 : 0 }.join } }
+p hits

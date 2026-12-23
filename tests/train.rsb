@@ -1,0 +1,250 @@
+# Work that is typical for puzzles. `setup.sh` runs it to find out which parts of rusby are used most, then the compiler builds
+# rusby for that. Nothing here comes from a real puzzle. A new feature that is used a lot belongs here, too.
+class Random2
+  def initialize(s) = @s = s
+  def next(n)
+    @s = (@s * 48271 + 11) % 2147483647
+    @s % n
+  end
+end
+R = Random2.new(7)
+
+# maps and searches
+def up = Vector.new(0, -1)
+def down = Vector.new(0, 1)
+def left = Vector.new(-1, 0)
+def right = Vector.new(1, 0)
+def maze(w, h) = (0..h).map { |y| (0..w).map { |x| x == 0 || y == 0 || x == w || y == h || R.next(10) < 3 && x + y > 3 ? '#' : '.' }.join }.join("\n")
+def walk(map, start)
+  seen = { start => 0 }
+  queue = [start]
+  while queue.present?
+    pos = queue.shift
+    [[0, 1], [1, 0], [0, -1], [-1, 0]].each do |dx, dy|
+      n = pos + Vector.new(dx, dy)
+      next if map[n] != '.' || seen[n]
+      seen[n] = seen[pos] + 1
+      queue << n
+    end
+  end
+  seen
+end
+def cheapest(map, start)
+  best = {}
+  heap = Heap.new { |a, b| a[0] < b[0] }
+  heap << [0, start, right, []]
+  while heap.present?
+    cost, pos, dir, path = heap.pop
+    key = [pos, dir]
+    next if best[key] && best[key] <= cost
+    best[key] = cost
+    [up, right, down, left].each do |d|
+      n = pos + d
+      next if map[n].nil? || map[n] == '#' || d == dir * Vector.new(-1, -1)
+      heap << [cost + (d == dir ? 1 : 5), n, d, path + [pos]] if best.size < 1500
+    end
+  end
+  best.values.sum
+end
+def guard(grid)
+  y, x, d = 1, 1, 0
+  seen = {}
+  steps = 0
+  dirs = [[0, 1], [1, 0], [0, -1], [-1, 0]]
+  while steps < 3000
+    key = "#{x}_#{y}_#{d}"
+    return steps if seen[key]
+    seen[key] = true
+    dy, dx = dirs[d]
+    if grid[y + dy][x + dx] == '#' then d = (d + 1) % 4 else y += dy; x += dx end
+    steps += 1
+  end
+  steps
+end
+def life(grid)
+  grid.map.with_index do |row, y|
+    row.map.with_index do |c, x|
+      n = 0
+      (-1..1).each { |a| (-1..1).each { |b| next if a == 0 && b == 0; next if y + a < 0 || x + b < 0; n += 1 if grid[y + a] && grid[y + a][x + b] == '#' } }
+      c == '#' ? (n == 2 || n == 3 ? '#' : '.') : (n == 3 ? '#' : '.')
+    end
+  end
+end
+def longest(map, pos, stop, seen)
+  return 0 if pos == stop
+  best = -1
+  [Vector.new(0, 1), Vector.new(1, 0), Vector.new(0, -1), Vector.new(-1, 0)].each do |d|
+    n = pos + d
+    next if map[n].nil? || seen.include?(n) || seen.size > 13
+    r = longest(map, n, stop, seen.clone.add(n))
+    best = [best, r + 1].max if r >= 0
+  end
+  best
+end
+total = 0
+3.times do
+  text = maze(40, 30)
+  map = text.to_2d.to_map
+  start = Vector.new(1, 1)
+  total += walk(map, start).values.max + cheapest(map, start) + guard(text.split("\n").map(&:chars))
+  grid = text.split("\n").map(&:chars)
+  6.times { grid = life(grid) }
+  total += grid.flatten.count('#') + map.select { |k, v| v == '.' }.count + map.keys.count { |k| map[k + up] == '#' }
+  total += longest((0..4).map { '.' * 5 }.join("\n").to_2d.to_map, Vector.new(0, 0), Vector.new(2, 2), Set.new([Vector.new(0, 0)]))
+end
+
+# a small machine
+def machine(code, input)
+  mem = code.dup
+  i = 0
+  out = []
+  loop do
+    op = mem[i] % 100
+    modes = (mem[i] / 100).to_s.rjust(3, '0').reverse.chars.ints
+    get = ->(k) { modes[k - 1] == 1 ? mem[i + k] : mem[mem[i + k]] }
+    case op
+    when 1 then mem[mem[i + 3]] = get.call(1) + get.call(2); i += 4
+    when 2 then mem[mem[i + 3]] = get.call(1) * get.call(2) % 100_003; i += 4
+    when 3 then mem[mem[i + 1]] = input; i += 2
+    when 4 then out << get.call(1); i += 2
+    when 5 then get.call(1) != 0 ? i = get.call(2) : i += 3
+    when 99 then break
+    end
+  end
+  out
+end
+20.times { |k| total += machine([3, 30, 1001, 31, 7, 31, 102, 3, 31, 31, 1001, 30, -1, 30, 1005, 30, 2, 4, 31, 99] + [0] * 20, 50 + k).sum }
+def registers(lines)
+  reg = Hash.new(0)
+  i = 0
+  while i < lines.size
+    name, a, b = lines[i].split(' ')
+    val = b =~ /[a-z]/ ? reg[b] : b.to_i
+    if name == 'set' then reg[a] = val
+    elsif name == 'add' then reg[a] += val
+    elsif name == 'mul' then reg[a] *= val
+    elsif name == 'mod' then reg[a] %= val
+    elsif name == 'jnz' then (i += val; next) if reg[a] != 0
+    end
+    i += 1
+  end
+  reg['x']
+end
+total += registers(['set n 600', 'set x 1', 'mul x 31', 'add x n', 'mod x 10007', 'add n -1', 'jnz n -4'])
+
+# texts
+rules = 150.times.map { |i| "item#{i}: #{R.next(90)}-#{R.next(90) + 90} or #{R.next(50)}, #{%w[red green blue][i % 3]} -> #{%w[a b c d][R.next(4)]}#{i % 7}" }
+10.times do
+  rules.each do |l|
+    name, rest = l.split(': ')
+    nums = rest.scan(/\d+/).map(&:to_i)
+    total += nums.sum + l.ints.max + name.size + (l =~ /(\w+) -> (\w+)/ ? $1.size + $2.size : 0)
+    total += 1 if l.include?('green') && !l.start_with?('x') && l.end_with?('3')
+    word = name.gsub('item', 'n').upcase.sub('N', 'm').tr('0-9', 'a-j')
+    total += word.reverse.index('m') + word.chars.uniq.size + word.chars.tally.values.max + word.bytes.sum
+  end
+end
+word = 'abcxyz'
+600.times { word = word.succ; total += 1 if word !~ /[iol]/ && word.scan(/(.)\1/).uniq.size > 0 && word.chars.each_cons(3).any? { |a, b, c| a.ord + 1 == b.ord && b.ord + 1 == c.ord } }
+say = '1'
+18.times { out = ''; prev = nil; n = 0; say.each_char { |c| if c == prev then n += 1 else out << n.to_s << prev if prev; prev = c; n = 1 end }; say = out << n.to_s << prev }
+total += say.size
+300.times { |i| total += Digest::MD5.hexdigest("seed#{i}")[0..3].to_i(16) % 7 }
+a, b = 65, 8921
+4000.times { a = a * 16807 % 2147483647; b = b * 48271 % 2147483647; total += 1 if a.to_s(2)[-4..] == b.to_s(2)[-4..] }
+recipes = [3, 7]
+e1, e2 = 0, 1
+4000.times { (recipes[e1] + recipes[e2]).to_s.chars.ints.each { |v| recipes << v }; e1 = (e1 + recipes[e1] + 1) % recipes.size; e2 = (e2 + recipes[e2] + 1) % recipes.size }
+total += recipes.last(10).join.to_i % 1000
+
+# counting, sorting, caches
+nums = 400.times.map { R.next(5000) - 2500 }
+20.times do |t|
+  total += nums.sort.each_cons(2).map { |x, y| y - x }.max + nums.sort_by { |x| [x % 10, -x] }.first + nums.group_by { |x| x % 7 }.map { |k, v| k * v.size }.sum
+  total += nums.select { |x| x > t }.reject(&:odd?).sum + nums.partition { |x| x < 0 }.map(&:size).max + nums.each_slice(3).sum { |s| s.min } + nums.inject { |x, y| x ^ y } % 10
+  total += nums.min_by { |x| (x - t).abs } + nums.each_with_index.max[1] + nums.uniq.size + nums.tally.values.max + (nums & [1, 2, 3]).size + (nums - nums.first(50)).size + nums.reverse.find_index { |x| x > 0 }
+  total += nums.each_with_index.sum { |x, i| x * i } % 100 + nums[t..t + 30].sum + nums.rotate(t)[3] + nums.zip(nums.reverse).count { |x, y| x < y } + nums.max(3).sum
+end
+nums.first(28).combination(3).each { |x, y, z| total += 1 if x + y + z == 0 || (x - y).abs < z }
+(1..5).to_a.permutation.each { |q| total += q[0] * 10 + q[1] if q[2] > q[3] }
+[1, 2, 3, 4].product([5, 6], [7, 8]).each { |x, y, z| total += x * y - z }
+def ways(l, n, cache = {})
+  return 1 if n == 0
+  return 0 if n < 0 || l.empty?
+  cache[[l.size, n]] ||= ways(l, n - l[0], cache) + ways(l[1..], n, cache)
+end
+total += ways([1, 2, 5, 10, 20, 50, 100], 700) % 1000
+def best_order(left, last, time, cache)
+  key = [left, last, time]
+  return cache[key] if cache[key]
+  m = 0
+  left.each { |x| m = [m, best_order(left - [x], x, time - 1, cache) + x.size * time].max unless x == last || time <= 0 }
+  cache[key] = m
+end
+total += best_order(%w[aa bbb c dddd ee f gg], '', 7, {})
+stones = [125, 17, 0, 99]
+12.times { stones = stones.flat_map { |s| s == 0 ? [1] : s.to_s.size.even? ? s.to_s.chars.each_slice(s.to_s.size / 2).map { |x| x.join.to_i } : [s * 2024] } }
+total += stones.size
+lights = {}
+25.times { |k| (k..k + 25).each { |x| (0..30).each { |y| key = "#{x},#{y}"; lights[key] ||= 0; lights[key] += k.even? ? 1 : 2; lights[key] = [0, lights[key] - 1].max if k % 5 == 0 } } }
+total += lights.values.sum
+
+# objects
+class Beast
+  attr_accessor :hp, :pos, :kind, :power
+  def initialize(hp, pos, kind) = (@hp = hp; @pos = pos; @kind = kind; @power = 3)
+  def near?(o, by: 1) = pos.manhattan(o.pos) <= by
+  def hit(o) = o.hp -= [power - (o.kind == kind ? 3 : 0), 0].max
+  def dead? = hp <= 0
+  def ==(o) = o.is_a?(Beast) && pos == o.pos
+end
+Cube = Struct.new(:x, :y, :z, :w) do
+  def overlap?(o) = x < o.x + o.w && o.x < x + w && y < o.y + o.w && o.y < y + w
+  def volume = w * w * w
+end
+beasts = 24.times.map { |i| Beast.new(60 + i, Vector.new(R.next(12), R.next(12)), i.even? ? :elf : :orc) }
+30.times do
+  beasts.sort_by { |q| [q.pos.y, q.pos.x] }.each do |q|
+    foe = beasts.reject { |o| o == q || o.kind == q.kind }.select { |o| q.near?(o, by: 3) }.min_by(&:hp)
+    q.hit(foe) if foe
+    q.pos += [up, down, left, right][R.next(4)] if !foe && q.near?(q)
+  end
+  beasts = beasts.reject(&:dead?)
+end
+total += beasts.sum(&:hp)
+cubes = 120.times.map { |i| Cube.new(R.next(60), R.next(60), i, 1 + R.next(9)) }
+total += cubes.combination(2).count { |p, q| p.overlap?(q) } + cubes.map(&:volume).max + cubes.sum { |c| c.dup.w }
+class Ring
+  attr_accessor :value, :left, :right
+  def initialize(v) = (@value = v; @left = self; @right = self)
+  def add(v) = Ring.new(v).tap { |n| n.left = self; n.right = right; right.left = n; self.right = n }
+  def drop = (left.right = right; right.left = left; right)
+end
+ring = Ring.new(0)
+(1..3000).each { |i| if i % 23 == 0 then 7.times { ring = ring.left }; total += ring.value % 5; ring = ring.drop else ring = ring.right.add(i) end }
+def twice(x) = yield(x) + yield(x + 1)
+def scaled(a:, b: 2) = a * b
+1500.times { |i| total += twice(i) { |v| v % 3 } + scaled(a: i % 5) + scaled(b: 1, a: 2) }
+
+# numbers
+primes = (2..1500).select { |n| (2..Integer.sqrt(n)).none? { |d| n % d == 0 } }
+total += primes.size + primes.first(20).inject(:lcm) % 1009 + (1..40).inject(:*) % 1_000_003 + 3.pow(200, 1_000_007) + (2**200).digits.sum
+total += (0...2000).sum { |i| ((i * 0.37).floor + Math.sqrt(i).to_i + i.fdiv(3).round) % 5 }
+big = 1
+60.times { |k| big = big * 1_000_003 + k; total += (big % 97) + (big / 3**k) % 11 + big.to_s.size + (big > 2**64 ? 1 : 0) }
+monkeys = 6.times.map { |k| (1..8).map { |v| 3**(v * 9 + k) } }
+25.times { |t| monkeys = monkeys.map.with_index { |l, k| l.map { |v| k.even? ? v * v % 9_699_690**3 : (v + 7) * 13 }.rotate(t % 3) } }
+total += monkeys.flatten.sum % 10_007
+names = 60.times.map { |k| %w[ab c dd e fg][k % 5] + (k * 37 % 60).to_s }
+60.times { |k| total += names.rotate(k).first(12).sort.first.size + names.first(k).sort.uniq.size; names = names.sort_by { |v| [v.size, v] } if k == 30 }
+sieve = Array.new(3000, 0)
+(1..3000).each { |e| (e..2999).step(e).each { |h| sieve[h] += e * 10 } }
+total += sieve.index { |v| v > 60000 }
+i = 0
+x = 0
+while i < 20000
+  x = (x * 31 + i) & 0xffff
+  x ^= 5 if i % 3 == 0
+  i += 1
+end
+puts total + x

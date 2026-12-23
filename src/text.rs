@@ -1,0 +1,42 @@
+//! Content of a text. Up to 23 bytes fit right into it, so the many small texts of a puzzle need no memory of their own.
+use std::ops::Deref;
+
+/// Short: the bytes, the rest is zero, and the length in the last byte. Long: address, length, and capacity with `LONG` in the
+/// last byte. A text is long if and only if it does not fit, so a short and a long one are never equal.
+pub struct Text { w: [u64; 3] }
+pub const FIT: usize = 23;
+const LONG: u64 = 0xff << 56;
+
+impl Text {
+    #[inline(always)] fn is_long(&self) -> bool { self.w[2] >= LONG }
+    #[inline(always)] pub fn new(b: &str) -> Text {
+        if b.len() > FIT { return Text::long(b.to_string()); }
+        let mut w = [0u64; 3]; unsafe { put(b.as_ptr(), w.as_mut_ptr() as *mut u8, b.len()); } w[2] |= (b.len() as u64) << 56; Text { w }
+    }
+    #[inline(never)] fn long(s: String) -> Text { let mut s = std::mem::ManuallyDrop::new(s); Text { w: [s.as_mut_ptr() as u64, s.len() as u64, s.capacity() as u64 | LONG] } }
+    /// Gives the memory away.
+    fn take(&mut self) -> String { let w = std::mem::replace(&mut self.w, [0; 3]); let t = Text { w }; if t.is_long() { let t = std::mem::ManuallyDrop::new(t); unsafe { String::from_raw_parts(t.w[0] as *mut u8, t.w[1] as usize, (t.w[2] & !LONG) as usize) } } else { t.to_string() } }
+    pub fn push_str(&mut self, x: &str) {
+        let n = self.len();
+        if !self.is_long() && n + x.len() <= FIT { unsafe { std::ptr::copy_nonoverlapping(x.as_ptr(), (self.w.as_mut_ptr() as *mut u8).add(n), x.len()); } self.w[2] += (x.len() as u64) << 56; return; }
+        // enough room left
+        if self.is_long() && (self.w[2] & !LONG) as usize >= n + x.len() { unsafe { std::ptr::copy_nonoverlapping(x.as_ptr(), (self.w[0] as *mut u8).add(n), x.len()); } self.w[1] += x.len() as u64; return; }
+        let mut s = self.take(); s.push_str(x); *self = Text::from(s);
+    }
+    pub fn clear(&mut self) { *self = Text { w: [0; 3] }; }
+    #[inline(always)] pub fn same(&self, o: &Text) -> bool { if self.is_long() { o.is_long() && **self == **o } else { self.w == o.w } }
+    /// The words of a short text, they are different for different texts.
+    #[inline(always)] pub fn short(&self) -> Option<[u64; 3]> { if self.is_long() { None } else { Some(self.w) } }
+}
+/// Copies up to 23 bytes without calling the C library.
+#[inline(always)] unsafe fn put(p: *const u8, q: *mut u8, n: usize) {
+    if n >= 8 { if n > 16 { (q.add(8) as *mut u64).write_unaligned((p.add(8) as *const u64).read_unaligned()); } (q as *mut u64).write_unaligned((p as *const u64).read_unaligned()); (q.add(n - 8) as *mut u64).write_unaligned((p.add(n - 8) as *const u64).read_unaligned()); }
+    else if n >= 4 { (q as *mut u32).write_unaligned((p as *const u32).read_unaligned()); (q.add(n - 4) as *mut u32).write_unaligned((p.add(n - 4) as *const u32).read_unaligned()); }
+    else if n > 0 { *q = *p; *q.add(n / 2) = *p.add(n / 2); *q.add(n - 1) = *p.add(n - 1); }
+}
+impl Deref for Text { type Target = str; #[inline(always)] fn deref(&self) -> &str { unsafe { let (p, n) = if self.is_long() { (self.w[0] as *const u8, self.w[1] as usize) } else { (self.w.as_ptr() as *const u8, (self.w[2] >> 56) as usize) }; std::str::from_utf8_unchecked(std::slice::from_raw_parts(p, n)) } } }
+impl Drop for Text { #[inline(always)] fn drop(&mut self) { if self.is_long() { drop(self.take()); } } }
+impl From<String> for Text { #[inline] fn from(s: String) -> Text { if s.len() > FIT { Text::long(s) } else { Text::new(&s) } } }
+impl From<&str> for Text { #[inline(always)] fn from(s: &str) -> Text { Text::new(s) } }
+impl std::fmt::Display for Text { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.pad(self) } }
+impl std::fmt::Debug for Text { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { std::fmt::Debug::fmt(&**self, f) } }

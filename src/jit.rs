@@ -150,7 +150,7 @@ extern "C" fn h_shift(it: &Interp, n: &Node, l: &Value, t: u64, p: u64, void: u6
     it.mark(n); two(it.bin(*op, l.clone(), r, site))
 }
 /// A new text for every run, the script may change it.
-extern "C" fn h_str(v: &Value) -> Two { let Str(s) = v else { unreachable!() }; two(Ok(Value::part(s.s.borrow().clone(), s))) }
+extern "C" fn h_str(v: &Value) -> Two { let Str(s) = v else { unreachable!() }; two(Ok(Value::part(&**s.s.borrow(), s))) }
 /// Takes over both ends.
 extern "C" fn h_range_new(a: *mut Value, t: u64, p: u64, open: u64) -> Two { two(Ok(Range(Rc::new(unsafe { (a.read(), val(t, p), open != 0) })))) }
 /// `l[a..b].sum`, `size` and `length` without the list in between. Takes over both ends.
@@ -158,7 +158,7 @@ extern "C" fn h_slice(it: &Interp, n: &Node, l: &Value, a: *mut Value, t: u64, p
     let N::Call(c) = &n.k else { unreachable!() }; let Some(Node { k: N::Idx(b, site), .. }) = &c.recv else { unreachable!() }; let N::Range(_, _, open) = &b.1.k else { unreachable!() };
     let q = unsafe { (a.read(), val(t, p), *open) };
     if let (Arr(x), Int(_), Int(_) | Nil, false) = (l, &q.0, &q.1, it.redef.get()) { if it.core_only(&it.empty, c.name, &c.site) {
-        let x = x.borrow(); if let Ok(Some((i, w))) = it.span(&q, x.len() as i64) { if c.name.0 != s::sum { return two(Ok(Int(w))); } if let Some(t) = crate::interp::int_sum(&x[i as usize..(i + w) as usize]) { return two(Ok(Int(t))); } }
+        let x = x.borrow(); if let Ok(Some((i, w))) = it.span(&q, x.len() as i64) { if c.name.0 != s::sum { return two(Ok(Int(w))); } if let Some(t) = x.slice_sum(i as usize, w as usize) { return two(Ok(Int(t))); } }
     } }
     it.mark(n); let l = l.clone(); two(it.index(&l, Range(Rc::new(q)), site).and_then(|v| it.send(&v, c.name, &[], None)))
 }
@@ -166,9 +166,9 @@ extern "C" fn h_slice(it: &Interp, n: &Node, l: &Value, a: *mut Value, t: u64, p
 extern "C" fn h_nth(v: &Value, i: usize) -> Two { two(Ok(match v { Arr(a) => a.borrow().get(i).cloned().unwrap_or(Nil), v => if i == 0 { v.clone() } else { Nil } })) }
 /// `"a#{b}c"`, takes over the values.
 extern "C" fn h_text(it: &Interp, n: &Node, a: *mut Value) -> Two {
-    let N::DStr(l) = &n.k else { unreachable!() }; let mut o = String::with_capacity(24); let mut i = 0; let mut r = Ok(());
+    let N::DStr(l) = &n.k else { unreachable!() }; let mut o = it.scratch.take(); o.clear(); let mut i = 0; let mut r = Ok(());
     for x in l { if let N::Str(t, _) = &x.k { o.push_str(t); } else { let v = unsafe { a.add(i).read() }; i += 1; if r.is_ok() { r = it.to_s_into(&v, &mut o); } v.discard(); } }
-    two(r.map(|_| Value::string(o)))
+    two(r.map(|_| if o.len() <= 256 { let v = Value::str(&o); it.scratch.set(o); v } else { Value::string(o) }))
 }
 /// Variables for a block that is part of the code around it.
 extern "C" fn h_env(c: &Code, env: &Rc<Env>) -> Two { Two(unsafe { std::mem::transmute::<Rc<Env>, usize>(Env::new(c.nslots, Some(env.clone()))) } as u64, 0) }
@@ -236,7 +236,7 @@ fn op_of(n: Id) -> Option<Op> { Some(match n.0 { s::op_add => Op::Add, s::op_sub
 
 /// Where things are inside of a list or an object, seen from the pointer in a value. The order of the fields is up to the
 /// compiler, so it is looked up once.
-#[derive(Clone, Copy)] struct Lay { ptr: i32, len: i32, head: i32, iv_ptr: i32, iv_len: i32, class: i32, id: i32, val: i32, size: i32, arr: i32, obj: i32, vec: i32, hash: i32, set: i32, x: i32, y: i32 }
+#[derive(Clone, Copy)] struct Lay { ptr: i32, len: i32, head: i32, iv_ptr: i32, iv_len: i32, class: i32, id: i32, plain: i32, val: i32, size: i32, arr: i32, obj: i32, vec: i32, hash: i32, set: i32, sums: i32, x: i32, y: i32 }
 fn lay(it: &Interp) -> Lay {
     thread_local! { static L: std::cell::OnceCell<Lay> = const { std::cell::OnceCell::new() }; }
     L.with(|l| *l.get_or_init(|| {
@@ -248,7 +248,7 @@ fn lay(it: &Interp) -> Lay {
         let c = Value::vec2(Num::I(1), Num::I(2)); let Vec2(q) = &c else { unreachable!() }; let base = start(&c);
         let cell: RefCell<Vec<(Id, Value)>> = RefCell::new(vec![]); let inner = cell.as_ptr() as usize - &cell as *const _ as usize; let iv = 16 + ObjT::IV + inner;
         let obj = kind(&it.main);
-        Lay { ptr: (list + List::VEC + p) as i32, len: (list + List::VEC + n) as i32, head: (list + List::HEAD) as i32, iv_ptr: (iv + p) as i32, iv_len: (iv + n) as i32, class: (16 + ObjT::CLASS) as i32, id: (16 + ClassT::ID) as i32,
+        Lay { ptr: (list + List::VEC + p) as i32, len: (list + List::VEC + n) as i32, head: (list + List::HEAD) as i32, sums: (list + List::SUMS) as i32, iv_ptr: (iv + p) as i32, iv_len: (iv + n) as i32, class: (16 + ObjT::CLASS) as i32, id: (16 + ClassT::ID) as i32, plain: (16 + ClassT::PLAIN) as i32,
             val: std::mem::offset_of!((Id, Value), 1) as i32, size: std::mem::size_of::<(Id, Value)>() as i32, arr: kind(&a), obj, vec: kind(&c), hash: kind(&Value::hash(OMap::default())), set: kind(&Value::set(OMap::default())), x: (&q.x as *const _ as usize - base) as i32, y: (&q.y as *const _ as usize - base) as i32 }
     }))
 }
@@ -308,8 +308,10 @@ impl Jit {
         for k in (base..=top).rev() { if let Some(x) = l.get(&k) { self.a.bind(*x); } if k > base { self.drop_keep(k - 1); } }
         self.a.jmp(to);
     }
+    /// Takes one reference away and goes to `done`. The last one is left for the code behind.
+    fn less(&mut self, r: R, done: L) { let last = self.a.label(); self.a.cmp_mem(r, 0, 1); self.a.jcc(JBE, last); self.a.rm(0xff, 1, r, 0); self.a.jmp(done); self.a.bind(last); }
     /// Drops the value in a slot, rax and rdx survive.
-    fn drop_keep(&mut self, k: usize) { let l = self.a.label(); self.a.cmp_mem(RSP, slot(k), PLAIN); self.a.jcc(JBE, l); self.a.mov(RSI, RAX); self.a.lea(RDI, RSP, slot(k)); self.a.call(h_drop_keep as extern "C" fn(*mut Value, u64, u64) -> Two as usize); self.a.bind(l); }
+    fn drop_keep(&mut self, k: usize) { let l = self.a.label(); self.a.cmp_mem(RSP, slot(k), PLAIN); self.a.jcc(JBE, l); self.a.load(RDI, RSP, slot(k) + 8); self.less(RDI, l); self.a.mov(RSI, RAX); self.a.lea(RDI, RSP, slot(k)); self.a.call(h_drop_keep as extern "C" fn(*mut Value, u64, u64) -> Two as usize); self.a.bind(l); }
     fn push(&mut self) -> usize { let k = self.live; self.a.store(RSP, slot(k), RAX); self.a.store(RSP, slot(k) + 8, RDX); self.live += 1; self.max = self.max.max(self.live); k }
     /// Register and offset of a variable. Uses rsi for the outer levels.
     fn var(&mut self, d: u16, i: u16) -> (R, i32) {
@@ -487,12 +489,13 @@ impl Jit {
     fn addr(&mut self, r: R, a: &Arg) { match a { Arg::Slot(k) => self.a.lea(r, RSP, slot(*k)), Arg::Var(d, i) => { let (b, o) = self.var(*d, *i); self.a.lea(r, b, o); } Arg::Fix(p) => self.a.imm(r, *p as i64) } }
     /// Drops prepared values after the call, the last one first.
     fn release(&mut self, l: &[Arg]) { for a in l { if let Arg::Slot(k) = a { self.drop_keep(*k); self.live -= 1; } } }
-    fn free(&mut self) { self.a.mov(RDI, RAX); self.a.mov(RSI, RDX); self.a.call(h_drop as extern "C" fn(u64, u64) as usize); }
+    fn free(&mut self) { let end = self.a.label(); self.less(RDX, end); self.free_last(); self.a.bind(end); }
+    fn free_last(&mut self) { self.a.mov(RDI, RAX); self.a.mov(RSI, RDX); self.a.call(h_drop as extern "C" fn(u64, u64) as usize); }
     /// Stores rax and rdx in a variable. With `keep` they are still there afterwards.
     fn set(&mut self, d: u16, i: u16, keep: bool) {
         self.native += 1; let (r, o) = self.var(d, i); let (long, end) = (self.a.label(), self.a.label());
-        self.a.cmp_mem(r, o, PLAIN); self.a.jcc(JA, long); self.a.store(r, o, RAX); self.a.store(r, o + 8, RDX); self.a.jmp(end);
-        self.a.bind(long); let k = self.live; if keep { self.max = self.max.max(k + 1); self.a.store(RSP, slot(k), RAX); self.a.store(RSP, slot(k) + 8, RDX); }
+        let put = self.a.label(); self.a.cmp_mem(r, o, PLAIN); self.a.jcc(JA, long); self.a.bind(put); self.a.store(r, o, RAX); self.a.store(r, o + 8, RDX); self.a.jmp(end);
+        self.a.bind(long); self.a.load(RDI, r, o + 8); self.less(RDI, put); let k = self.live; if keep { self.max = self.max.max(k + 1); self.a.store(RSP, slot(k), RAX); self.a.store(RSP, slot(k) + 8, RDX); }
         self.a.lea(RDI, r, o); self.a.mov(RSI, RAX); self.a.call(h_assign as extern "C" fn(&mut Value, u64, u64) as usize);
         if keep { self.a.load(RAX, RSP, slot(k)); self.a.load(RDX, RSP, slot(k) + 8); } self.a.bind(end);
     }
@@ -573,7 +576,7 @@ impl Jit {
     /// `l[k] = v` with the key in slot k and the value in rax and rdx. The slot is empty afterwards.
     fn put(&mut self, n: &Node, l: &Arg, k: usize) {
         let (long, end) = (self.a.label(), self.a.label()); self.a.mov(R9, RDX); self.addr(RDX, l); self.a.lea(RCX, RSP, slot(k));
-        self.place_of(RDX, RCX, long); self.a.cmp_mem(R8, 0, PLAIN); self.a.jcc(JA, long); self.a.store(R8, 0, RAX); self.a.store(R8, 8, R9); self.nil(); self.a.jmp(end);
+        self.place_of(RDX, RCX, long); self.a.cmp_mem(RDI, self.y.sums, 0); self.a.jcc(JNE, long); self.a.cmp_mem(R8, 0, PLAIN); self.a.jcc(JA, long); self.a.store(R8, 0, RAX); self.a.store(R8, 8, R9); self.nil(); self.a.jmp(end);
         self.a.bind(long); self.a.mov(R8, RAX); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.call(f!(h_put, (&Interp, &Node, &Value, *mut Value, u64, u64))); self.a.bind(end);
     }
     /// Loads an attribute of the object whose pointer is in rdi, into rax and rdx.
@@ -864,7 +867,7 @@ impl Jit {
         if b.nslots > given {
             // plain values are overwritten, the first one with a reference counter makes a call for all that are left
             let (long, end) = (self.a.label(), self.a.label()); let short = b.nslots - given <= 8;
-            if short { self.a.imm(RCX, 0); for k in given..b.nslots { let o = k as i32 * 16; self.a.cmp_mem(R14, o, PLAIN); self.a.jcc(JA, long); self.a.store(R14, o, RCX); } self.a.jmp(end); }
+            if short { self.a.imm(RCX, 0); for k in given..b.nslots { let o = k as i32 * 16; let (some, plain) = (self.a.label(), self.a.label()); self.a.cmp_mem(R14, o, PLAIN); self.a.jcc(JBE, plain); self.a.load(RDI, R14, o + 8); self.a.cmp_mem(RDI, 0, 1); self.a.jcc(JBE, long); self.a.rm(0xff, 1, RDI, 0); self.a.bind(some); self.a.bind(plain); self.a.store(R14, o, RCX); } self.a.jmp(end); }
             self.a.bind(long); self.a.mov(RDI, R12); self.a.imm(RSI, given as i64); self.a.call(h_env_clear as extern "C" fn(&Rc<Env>, usize) as usize); self.a.bind(end);
         }
         self.a.jmp(ready); self.a.bind(kept); self.a.imm(RDI, &**b as *const Code as i64); self.a.mov(RSI, R12); self.a.call(h_env_new as extern "C" fn(&Code, &mut Rc<Env>) as usize); self.levels(); self.a.bind(ready);
@@ -944,7 +947,7 @@ impl Jit {
             N::Bin(op @ (Op::Lt | Op::Gt | Op::Le | Op::Ge | Op::Eq | Op::Ne), b, _) if !matches!(b.1.k, N::Str(..)) => {
                 let (long, end) = (self.a.label(), self.a.label()); self.sides(n, None, long);
                 self.a.rr(&[0x39], RCX, RDX); let c = cc(*op); self.a.jcc(if want { c } else { c ^ 1 }, to); self.a.jmp(end);
-                self.a.bind(long); self.long(n); self.jump(want, to); self.a.bind(end);
+                self.a.bind(long); let done = self.a.label(); self.same_object(n, done); self.long(n); self.a.bind(done); self.jump(want, to); self.a.bind(end);
             }
             N::LVar(d, i) => { let (r, o) = self.var(*d, *i); self.a.load(RAX, r, o); self.a.load(RDX, r, o + 8); self.jump_plain(want, to); }
             _ => { self.expr(n); self.jump(want, to); }
@@ -973,6 +976,17 @@ impl Jit {
             _ => { let k = self.push(); self.expr(r); self.live -= 1; self.a.cmp_imm(RAX, INT); self.a.jcc(JNE, long); self.a.cmp_mem(RSP, slot(k), INT); self.a.jcc(JNE, long); self.a.mov(RCX, RDX); self.a.load(RDX, RSP, slot(k) + 8); }
         }
     }
+    /// `==` and `!=` for two objects of a class that does not define it and that is no struct: the same object or not. The answer is a truth value
+    /// in rax and rdx, then it goes to `done`. Both sides are where `sides` left them.
+    fn same_object(&mut self, n: &Node, done: L) {
+        let N::Bin(op @ (Op::Eq | Op::Ne), _, site) = &n.k else { return }; let it = unsafe { &*self.it }; let (class, ver) = site.key.get(); let y = self.y; let k = self.live;
+        if ver != it.ver.get() || !site.core.get() || class < it.core.len() as u32 || class & crate::interp::SINGLETON != 0 { return; }
+        let no = self.a.label(); self.a.cmp_imm(RAX, y.obj); self.a.jcc(JNE, no); self.a.cmp_mem(RSP, slot(k), y.obj); self.a.jcc(JNE, no); self.a.cmp_mem32(RBX, Interp::VER as i32, ver); self.a.jcc(JNE, no); self.a.cmp_mem8(RBX, Interp::REDEF as i32, 0); self.a.jcc(JNE, no);
+        self.a.load(RDI, RSP, slot(k) + 8); self.a.load(RCX, RDI, y.class); self.a.cmp_mem32(RCX, y.id, class); self.a.jcc(JNE, no); self.a.cmp_mem(RCX, y.plain, 1); self.a.jcc(JNE, no);
+        // the variables hold both, so none of the two is the last reference
+        self.a.cmp_mem(RDI, 0, 2); self.a.jcc(JL, no); self.a.cmp_mem(RDX, 0, 2); self.a.jcc(JL, no); self.a.rm(0xff, 1, RDI, 0); self.a.rm(0xff, 1, RDX, 0);
+        self.a.rr(&[0x39], RDI, RDX); self.a.b.extend([0x0f, if *op == Op::Eq { 0x94 } else { 0x95 }, 0xc2, 0x0f, 0xb6, 0xd2]); self.a.imm(RAX, BOOL as i64); self.a.jmp(done); self.a.bind(no); // sete dl, movzx edx, dl
+    }
     /// The general way for an operator, see `sides`.
     fn long(&mut self, n: &Node) { let k = self.live; self.max = self.max.max(k + 1); self.a.mov(RCX, RAX); self.a.mov(R8, RDX); self.a.mov(RDI, RBX); self.node(RSI, n); self.a.lea(RDX, RSP, slot(k)); self.a.call(f!(h_bin, (&Interp, &Node, *mut Value, u64, u64))); self.check(); }
     fn bin(&mut self, n: &Node, own: Option<(u16, u16)>) {
@@ -991,7 +1005,7 @@ impl Jit {
         }
         self.a.imm(RAX, INT as i64); self.a.jmp(end);
         self.a.bind(back); let k = self.live; self.max = self.max.max(k + 1); self.a.imm(RAX, INT as i64); self.a.store(RSP, slot(k), RAX); self.a.store(RSP, slot(k) + 8, RSI); self.a.mov(RDX, RCX);
-        self.a.bind(long); self.long(n); self.a.bind(end);
+        self.a.bind(long); self.same_object(n, end); self.long(n); self.a.bind(end);
     }
 }
 fn cc(op: Op) -> u8 { match op { Op::Lt => JL, Op::Gt => JG, Op::Le => JLE, Op::Ge => JGE, Op::Eq => JE, _ => JNE } }

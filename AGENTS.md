@@ -26,6 +26,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Helper files | `helper.rsb` one level above the script is loaded first, then the one next to it. `require` prefers `.rb` over `.rsb` and never runs the tests of the other file |
 | JIT | Own code generator for x86-64, no crate. It must never change a result |
 | Dependencies | No crates |
+| Build | `setup.sh` builds twice if `llvm-profdata` is there: the first version counts what the scripts in `tests` use, above all `tests/train.rsb`, the second one is built for that. No puzzle solutions and no puzzle input for the training. `FAST=1 ./setup.sh` or a plain `cargo build --release` for a quick look |
 | Documentation | Every helper has an entry with example and return value in the reference of the README. `rusby doc NAME` searches it, a test checks the examples. Benchmark, contributing and license stay at the end of the README |
 | Errors | Show the source line with a mark. A missing `end` names the open block, uncaught errors show the call chain, unknown names get a suggestion |
 | License | MIT. Contributions are unlikely to be accepted, nothing that makes the language slower in general |
@@ -43,7 +44,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | `src/regex.rs`, `src/z3.rs`, `src/parallel.rs`, `src/intloop.rs`, `src/bigint.rs`, `src/decimal.rs`, `src/json.rs`, `src/input.rs`, `src/convert.rs`, `src/alloc.rs` | PCRE2, Z3, forked workers, integer loops, big integers, BigDecimal, JSON, puzzle input, RSpec converter, small-object allocator |
 | `src/errors.rs` | Error messages with source line, open block, call chain and suggestions |
 | `src/jit.rs` | Machine code for blocks, methods and loops that run often |
-| `src/list.rs`, `src/find.rs` | Storage of a list, text search with SIMD |
+| `src/list.rs`, `src/text.rs`, `src/find.rs` | Storage of a list and of a text (up to 23 bytes without memory of its own), text search with SIMD |
 | `src/hot.rs` | Short way for frequent core methods |
 | `src/doc.rs` | `rusby doc`, shows the reference of the README, which is compiled into the binary |
 | `build.rs` | Turns every `s::name` in the sources into a symbol number. `_q` means `?`, `_x` means `!`, `op_add` means `+` |
@@ -65,7 +66,8 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - `each`, `times` and similar run their block without a result (`run_block`). The usual iterators over lists and ranges skip the general way (`each_fast`).
 - A text remembers its hash until it changes, so every change has to call `touch`. A hash remembers its last hit (`last`) and tries the entry after it
   first while a script walks through the keys in the order in which they were added (`next`).
-- Taking elements off the front of a list only moves its start (`src/list.rs`).
+- Taking elements off the front of a list only moves its start (`src/list.rs`). A list whose slices are added up again and again remembers sums from the start
+  (`slice_sum`), so every change of a list has to call `changed`.
 - Operators have short ways too, until a script defines one for a built-in type (`redef`).
 - `return x` and `next x` at the end of a body become plain values, guards like `next if a` become a branch (`tail` in the parser).
 - A method without blocks reuses its call frame, arguments go straight into its variables.
@@ -101,6 +103,7 @@ Everything works without the points below, but only with them a new feature is a
 - **Values**: pass `&Value` and hand over with `std::mem::take`, a clone costs a reference count twice. `discard` instead of dropping. Return `Raw` from inner
   functions that are not inlined.
 - **No name as text in hot code**: `Id::str` looks into a table. Compare with `s::name`.
+- **Training**: something that will be used a lot belongs into `tests/train.rsb`, otherwise the compiler takes it for rare and builds it for size.
 - **Machine code**: registers do not survive a call. Values that wait belong into slots (`push`), otherwise an error in between loses them. A shortcut has to check
   kind and version and must be able to fall back to the call.
 
@@ -157,6 +160,9 @@ Measured before methods became a part of the machine code.
 | Attributes, keywords, `part2?` and new objects without the interpreter | 2023/14 1.5 times, 2018/09 1.3 times, 2022/19 1.2 times as fast |
 | Lists copied, searched, added up and dropped as a whole | sums 2 to 5 times as fast. The compiler does not find that way, so it is written with AVX2 (`wide` in `src/value.rs`) |
 | Pieces of texts and `to_s(2)` without the general way | 2017/15 1.4 times as fast |
+| Build with a profile (`setup.sh`) | nearly everything 1.2 to 1.5 times as fast |
+| Sums of slices from sums from the start | 2018/11 part 2 from 33 s to below 10 s |
+| Reference counters and `==` of objects in machine code | 1.3 times as fast in a loop that compares objects |
 | Search in texts with SIMD | 2024/09 from 11 s to 3 s |
 | `BigInt::parse` with 18 digits at once | 2019/11 from 30 s to 3 s |
 | Blocks of iterators inside of the machine code | a round of `each` from 11 ns to 2 ns, days only about 5 % because the time is spent elsewhere |
@@ -169,14 +175,15 @@ Measured before methods became a part of the machine code.
 - Methods with a block as a part of the caller, and calls with a block without a new `ProcT`.
 - Remember the kind of a variable while translating, so integers are not checked again at every step.
 - Fewer reference counts: a value that only moves from one variable to another does not need any.
-- Strings of a few bytes directly inside of the value, without an allocation.
+- `x == 'text'` and `hash[key]` as machine code, over all days these are the most frequent calls that leave it (360 and 470 million).
+- `include?`, `blank?`, `to_s` and other methods of `src/hot.rs` with a known receiver: straight to the function without looking at the site.
 
 ### How to measure
 
 - `bench.sh`, `tools/profile.sh`, `tools/compare.sh` and `tools/micro.sh` in `rusby-benchmark`, described in its README. Do not use
   `perf -g`, it does not work here.
 - Single instructions that take very long are mostly a load that waits for a store of another size.
-- For a single change compare two binaries directly. A whole run is only good enough for the overall factor.
+- For a single change compare two binaries directly, both built in the same way. A whole run is only good enough for the overall factor.
 - An answer that only comes from a profile is a guess. Measure before and after every change.
 
 ## Checks
@@ -186,7 +193,7 @@ Measured before methods became a part of the machine code.
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt`, `iterators.txt`, `objects.txt`, `texts.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

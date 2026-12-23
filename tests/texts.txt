@@ -1,0 +1,54 @@
+[2, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 22, 23, 24, 25, 40]
+["1000000000000000", "0100000000000000", "0010000000000000", "0001000000000000", "0000100000000000", "0000010000000000", "0000001000000000", "0000000100000000", "0000000010000000", "0000000001000000", "0000000000100000", "0000000000010000", "0000000000001000", "0000000000000100", "0000000000000010", "0000000000000001"]
+[[3, "BA", "ab", 2, "a", nil, nil, true], [2, "B", "b", 1, "", nil, nil, true], [3, "BC", "cb", 2, "c", nil, nil, true], [4, "BCD", "dcb", 26, "cd", "bcd", nil, true], [5, "BCDE", "edcb", 27, "cde", "cde", 3, true], [8, "BCDEFGH", "hgfed", 30, "cdefgh", "fgh", 3, true], [9, "BCDEFGHI", "ihgfe", 31, "cdefghi", "ghi", 3, true], [10, "BCDEFGHIJ", "jihgf", 32, "cdefghij", "hij", 3, true], [16, "BCDEFGHIJKLMNOP", "ponml", 38, "cdefghijklmnop", "nop", 3, true], [17, "BCDEFGHIJKLMNOPQ", "qponm", 39, "cdefghijklmnopq", "opq", 3, true], [18, "BCDEFGHIJKLMNOPQR", "rqpon", 40, "cdefghijklmnopqr", "pqr", 3, true], [23, "BCDEFGHIJKLMNOPQRSTUVW", "wvuts", 45, "cdefghijklmnopqrstuvw", "uvw", 3, true], [24, "BCDEFGHIJKLMNOPQRSTUVWX", "xwvut", 46, "cdefghijklmnopqrstuvwx", "vwx", 3, true], [25, "BCDEFGHIJKLMNOPQRSTUVWXY", "yxwvu", 47, "cdefghijklmnopqrstuvwxy", "wxy", 3, true], [26, "BCDEFGHIJKLMNOPQRSTUVWXYZ", "zyxwv", 48, "cdefghijklmnopqrstuvwxyz", "xyz", 3, true], [41, "BCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNO", "onmlk", 63, "cdefghijklmnopqrstuvwxyzabcdefghijklmno", "mno", 3, true]]
+[[2, -2, nil], [1, -1, nil], [2, -2, nil], [3, -3, nil], [4, -4, nil], [7, -7, nil], [8, -8, nil], [9, -9, nil], [15, -15, nil], [16, -16, nil], [17, -17, nil], [22, -22, nil], [23, -23, nil], [24, -24, nil], [25, -25, nil], [40, -40, nil]]
+32
+"012345678-012345678901234567890123456789"
+40
+""
+40
+"short text that gets long enough"
+true
+32
+"x"
+false
+"xy"
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+30
+2
+0
+5
+11
+25
+"ö"
+"€"
+"cba€ßüöä"
+["ä", "ö", "ü", "ß", "€"]
+"ß€ä"
+3
+true
+1
+532
+500
+"499_499000_qqqqqqqqqqqqqqqqqqq"
+["499", "499000", "qqqqqqqqqqqqqqqqqqq"]
+["-5", "-4", "-3", "-2", "-1", "0", "1", "2", "3", "4", "5"]
+["4611686018427387904", "-4611686018427387904", "1000000000000000000"]
+[["11111111", "ff", "73"], ["-11111111", "-ff", "-73"], ["0", "0", "0"]]
+["a", "b", "c"]
+["b", "ba", "bc"]
+40
+"b"
+["a", "b", "c", "d", "e"]
+"xyz"
+"hELLO wORLD"
+["a", "b", "", "c"]
+120
+"************Title*************"
+7348169
+[40, 100, 80, 40]
+[-29300, 6340, 40000, 73000, 106000, 139000, 172000, 205000, 240640, 274300, 307300, 340300, 373300, 406300, 438929, -18823, 13362, 46260, 79192, 112090, 142033, 176710, 226660, 199390, 269910, 311451, 344700, 377700, 410700, 443349, -7948, 23943, 55383, 87379, 120189, 152846, 187193, 219973, 252375, 29043]
+[115292150460684697600, 2520.0, 510.0]
+["122222222", "212222222", "111122222", "111122222", "222211222", "222211222", "222222122", "222222212", "222222221"]
+[[false, true, true, false], [false, false, true, true]]
+["111111111", "111111111", "111100000", "111100000", "000011000", "000011000", "000000100", "000000001"]

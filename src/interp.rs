@@ -30,10 +30,12 @@ pub struct Interp {
     evals: RefCell<FxMap<(usize, String), Rc<Code>>>,
     /// Receiver, position, end and start of an iterator for `jit::Rest`
     rest: Cell<[u64; 5]>,
+    /// A text that is put together, its memory is used again and again
+    pub scratch: Cell<String>,
 }
 
 fn new_class(id: u32, name: Id, sup: Option<Rc<ClassT>>, module: bool, outer: Option<Rc<ClassT>>) -> Rc<ClassT> {
-    Rc::new(ClassT { id, name, sup, module, outer, methods: Default::default(), smethods: Default::default(), incs: Default::default(), exts: Default::default(), consts: Default::default(), iv: Default::default(), cv: Default::default(), fields: RefCell::new(None), kw_init: Cell::new(false), init: Default::default(), width: Cell::new(0) })
+    Rc::new(ClassT { id, name, sup, module, outer, methods: Default::default(), smethods: Default::default(), incs: Default::default(), exts: Default::default(), consts: Default::default(), iv: Default::default(), cv: Default::default(), fields: RefCell::new(None), kw_init: Cell::new(false), init: Default::default(), width: Cell::new(0), plain: Cell::new(0) })
 }
 use crate::value::ClassT;
 
@@ -59,7 +61,7 @@ impl Interp {
         kc("Z3", "Solver", Class(new_class(901, intern("Z3::Solver"), None, false, None))); kc("Z3", "Optimize", Class(new_class(902, intern("Z3::Optimize"), None, false, None)));
         let main = Obj(Rc::new(ObjT { class: core[0].clone(), iv: Default::default() }));
         Interp { ver: Cell::new(1), ids: Cell::new(1000), line: Cell::new(0), core, globals: Default::default(), redef: Cell::new(false), jit: Cell::new(crate::jit::limit()), mcache: Default::default(), last: RefCell::new(Nil), script: script.clone(), test_input: Cell::new(false), part2: Cell::new(false),
-            stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script), sources: Default::default(), names: Default::default(), exact: Cell::new(false), empty: Value::arr(vec![]), evals: Default::default(), rest: Default::default() }
+            stable: Default::default(), cache: Default::default(), rng: Cell::new(0x9E37_79B9_7F4A_7C15 ^ std::process::id() as u64), out: RefCell::new(std::io::BufWriter::with_capacity(1 << 16, std::io::stdout())), files: Default::default(), main, tests: Cell::new(0), depth: Cell::new(0), loaded: Default::default(), cur_file: RefCell::new(script), sources: Default::default(), names: Default::default(), exact: Cell::new(false), empty: Value::arr(vec![]), evals: Default::default(), rest: Default::default(), scratch: Default::default() }
     }
     pub fn id(&self) -> u32 { let i = self.ids.get() + 1; self.ids.set(i); i }
     pub fn bump(&self) { self.ver.set(self.ver.get() + 1); self.mcache.borrow_mut().clear(); }
@@ -551,7 +553,7 @@ impl Interp {
                 let l = self.eval(&b.0, env, fr)?; let q = self.eval(&b.1, env, fr)?;
                 if let (Arr(l), Range(q)) = (&l, &q) { let n = l.borrow().len() as i64; if let Some((i, w)) = self.span(q, n)? {
                     if c.name.0 != s::sum { return Ok(Some(Int(w))); }
-                    if let Some(t) = int_sum(&l.borrow()[i as usize..(i + w) as usize]) { return Ok(Some(Int(t))); }
+                    if let Some(t) = l.borrow().slice_sum(i as usize, w as usize) { return Ok(Some(Int(t))); }
                 } }
                 let v = self.index(&l, q, site)?; self.send(&v, c.name, &[], None).map(Some)
             }
@@ -632,7 +634,7 @@ impl Interp {
                 (Arr(a), Int(n)) => { let a = a.borrow(); let j = if *n < 0 { *n + a.len() as i64 } else { *n }; return Ok(if j < 0 { Nil } else { a.get(j as usize).cloned().unwrap_or(Nil) }); }
                 (Hash(h), _) => { if let Some(v) = h.m.borrow().get(&i) { return Ok(v.clone()); } return self.hash_default(r, h, &i); }
                 // a piece of a text
-                (Str(t), Range(q)) if t.is_ascii() && matches!((&q.0, &q.1), (Int(_), Int(_) | Nil)) => { let b = t.s.borrow(); return Ok(match self.span(q, b.len() as i64)? { Some((i, w)) => Value::ascii(b[i as usize..(i + w) as usize].to_string()), None => Nil }); }
+                (Str(t), Range(q)) if t.is_ascii() && matches!((&q.0, &q.1), (Int(_), Int(_) | Nil)) => { let b = t.s.borrow(); return Ok(match self.span(q, b.len() as i64)? { Some((i, w)) => Value::ascii(&b[i as usize..(i + w) as usize]), None => Nil }); }
                 _ => {}
             }
         }
@@ -650,7 +652,7 @@ impl Interp {
             N::CVAsgn(s, _) => { let mut c = fr.cref.clone(); loop { if c.cv.borrow().contains_key(s) { break; } match &c.sup { Some(x) => { let x = x.clone(); c = x; } None => { c = fr.cref.clone(); break; } } } c.cv.borrow_mut().insert(*s, v); }
             N::CAsgn(s, _) => {
                 // `Name = Struct.new(...)` names the class
-                let v = match &v { Class(c) if &*c.name.str() == "" => { let n = Rc::new(ClassT { id: c.id, name: *s, sup: c.sup.clone(), module: c.module, outer: c.outer.clone(), methods: RefCell::new(c.methods.borrow().clone()), smethods: RefCell::new(c.smethods.borrow().clone()), incs: RefCell::new(c.incs.borrow().clone()), exts: Default::default(), consts: RefCell::new(c.consts.borrow().clone()), iv: Default::default(), cv: Default::default(), fields: RefCell::new(c.fields.borrow().clone()), kw_init: c.kw_init.clone(), init: Default::default(), width: Cell::new(0) }); Class(n) } _ => v };
+                let v = match &v { Class(c) if &*c.name.str() == "" => { let n = Rc::new(ClassT { id: c.id, name: *s, sup: c.sup.clone(), module: c.module, outer: c.outer.clone(), methods: RefCell::new(c.methods.borrow().clone()), smethods: RefCell::new(c.smethods.borrow().clone()), incs: RefCell::new(c.incs.borrow().clone()), exts: Default::default(), consts: RefCell::new(c.consts.borrow().clone()), iv: Default::default(), cv: Default::default(), fields: RefCell::new(c.fields.borrow().clone()), kw_init: c.kw_init.clone(), init: Default::default(), width: Cell::new(0), plain: Cell::new(0) }); Class(n) } _ => v };
                 if let Vec2(x) = &v { x.frozen.set(true); }
                 fr.cref.consts.borrow_mut().insert(*s, v); self.bump();
             }
@@ -1124,7 +1126,7 @@ impl Interp {
             }
             N::SClass(body) => { let Class(c) = &fr.self_ else { return self.err("TypeError", "class << self is only supported in classes") }; self.class_body(c, body, false) }
             N::Eval(t, vars) => {
-                let t = self.eval(t, env, fr)?; let Str(t) = &t else { return self.err("TypeError", "eval needs a text") }; let t = t.s.borrow().clone();
+                let t = self.eval(t, env, fr)?; let Str(t) = &t else { return self.err("TypeError", "eval needs a text") }; let t = t.s.borrow().to_string();
                 self.run_eval(&t, &fr.self_, &fr.cref, vars, Some(env), true)
             }
             N::Test(b, src) => self.run_test(&b.0, &b.1, src, env, fr),
