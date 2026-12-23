@@ -169,13 +169,31 @@ impl OMap {
 /// Insertion-ordered map with tombstones. Up to `FEW` entries are searched directly, more get a hash table that only
 /// holds hash and position, so copying a map never calculates a hash again.
 #[derive(Default)]
-pub struct Table { pub e: Vec<Option<(Value, Value)>>, tab: Vec<(u32, u32)>, live: usize, head: usize }
+pub struct Table { pub e: Vec<Option<(Value, Value)>>, tab: Vec<(u32, u32)>, live: usize, head: usize, /// used instead of `tab` if all keys are vectors close to each other
+    area: Option<Box<Area>> }
+/// Position + 1 in `Table::e` for every point of a rectangle, 0 for none.
+#[derive(Clone)]
+struct Area { x: i64, y: i64, w: i64, h: i64, at: Vec<u32> }
+impl Area {
+    #[inline(always)] fn cell(&self, k: &Value) -> Option<usize> { let Vec2(v) = k else { return None }; let (Num::I(x), Num::I(y)) = (v.x.get(), v.y.get()) else { return None }; let (x, y) = (x.wrapping_sub(self.x), y.wrapping_sub(self.y)); if (x as u64) < self.w as u64 && (y as u64) < self.h as u64 { Some((y * self.w + x) as usize) } else { None } }
+    /// Covers all keys and `more`, with some space around. None if a key is something else or most of it would stay empty.
+    fn new(e: &[Option<(Value, Value)>], more: &Value) -> Option<Box<Area>> {
+        let int = |k: &Value| if let Vec2(v) = k { if let (Num::I(x), Num::I(y)) = (v.x.get(), v.y.get()) { return Some((x, y)); } None } else { None };
+        let (x, y) = int(more)?; let (mut a, mut b, mut c, mut d) = (x, y, x, y);
+        for (k, _) in e.iter().flatten() { let (x, y) = int(k)?; a = a.min(x); b = b.min(y); c = c.max(x); d = d.max(y); }
+        let (w, h) = (c.checked_sub(a)?.checked_add(1)?, d.checked_sub(b)?.checked_add(1)?); if w > 1 << 20 || h > 1 << 20 || w * h > e.len() as i64 * 8 + 64 { return None; }
+        let (p, q) = (w / 4 + 1, h / 4 + 1); let (w, h) = (w + 2 * p, h + 2 * q); let mut r = Area { x: a.checked_sub(p)?, y: b.checked_sub(q)?, w, h, at: vec![0; (w * h) as usize] };
+        for (i, x) in e.iter().enumerate() { if let Some((k, _)) = x { let c = r.cell(k)?; r.at[c] = i as u32 + 1; } }
+        Some(Box::new(r))
+    }
+}
 const FEW: usize = 8;
 fn hash_of(k: &Value) -> u32 { let mut f = Fx::default(); k.hash(&mut f); let h = f.finish(); (h ^ (h >> 32)) as u32 }
 impl Table {
     #[inline(always)] pub fn len(&self) -> usize { self.live }
     /// Position in `e`, and in the table if there is one.
     #[inline] fn find(&self, k: &Value) -> Option<(usize, usize)> {
+        if let Some(a) = &self.area { return match a.cell(k) { Some(c) => { let i = a.at[c]; if i == 0 { None } else { Some((i as usize - 1, c)) } } /* a float vector may equal an integer one */ None if matches!(k, Vec2(v) if !matches!((v.x.get(), v.y.get()), (Num::I(_), Num::I(_)))) => self.e.iter().position(|x| matches!(x, Some(x) if same_key(&x.0, k))).map(|i| (i, 0)), None => None }; }
         if self.tab.is_empty() { return self.e.iter().position(|x| matches!(x, Some(x) if same_key(&x.0, k))).map(|i| (i, 0)); }
         let h = hash_of(k); let m = self.tab.len() - 1; let mut p = h as usize & m;
         loop {
@@ -191,12 +209,21 @@ impl Table {
         if let Some((i, _)) = self.find(&k) { self.e[i].as_mut().unwrap().1 = v; return false; }
         if self.e.len() > 64 && self.e.len() > self.live * 2 { self.compact(); }
         let k = own_key(k);
-        if self.tab.is_empty() { if self.e.len() >= FEW { self.e.push(Some((k, v))); self.live += 1; self.build(); return true; } }
+        if let Some(a) = &mut self.area {
+            let at = self.e.len() as u32 + 1;
+            if let Some(c) = a.cell(&k) { a.at[c] = at; self.e.push(Some((k, v))); self.live += 1; return true; }
+            self.area = Area::new(&self.e, &k); self.e.push(Some((k, v))); self.live += 1;
+            match &mut self.area { Some(a) => { let c = a.cell(&self.e[at as usize - 1].as_ref().unwrap().0).unwrap(); a.at[c] = at; } None => self.build() }
+            return true;
+        }
+        if self.tab.is_empty() { if self.e.len() >= FEW { self.e.push(Some((k, v))); self.live += 1; self.index(); return true; } }
         else { if (self.e.len() + 1) * 4 > self.tab.len() * 3 { self.build(); } let h = hash_of(&k); let at = self.e.len() as u32 + 1; self.link(h, at); }
         self.e.push(Some((k, v))); self.live += 1;
         true
     }
     fn link(&mut self, h: u32, at: u32) { let m = self.tab.len() - 1; let mut p = h as usize & m; while self.tab[p].1 != 0 { p = (p + 1) & m; } self.tab[p] = (h, at); }
+    /// First index: by position if possible, otherwise by hash.
+    fn index(&mut self) { if let Some(Some((k, _))) = self.e.iter().find(|x| x.is_some()) { self.area = Area::new(&self.e, k); if self.area.is_some() { self.tab.clear(); return; } } self.build(); }
     /// New table with room for twice the entries. Known hashes are taken over.
     fn build(&mut self) {
         let old = std::mem::take(&mut self.tab);
@@ -208,7 +235,8 @@ impl Table {
     pub fn remove(&mut self, k: &Value) -> Option<Value> { let (i, p) = self.find(k)?; Some(self.take(i, p).1) }
     fn take(&mut self, i: usize, p: usize) -> (Value, Value) {
         self.live -= 1;
-        if !self.tab.is_empty() {
+        if let Some(a) = &mut self.area { a.at[p] = 0; }
+        else if !self.tab.is_empty() {
             // close the gap, so a search never stops too early
             let m = self.tab.len() - 1; let mut gap = p; let mut q = (p + 1) & m;
             while self.tab[q].1 != 0 { let home = self.tab[q].0 as usize & m; if (q.wrapping_sub(home) & m) >= (q.wrapping_sub(gap) & m) { self.tab[gap] = self.tab[q]; gap = q; } q = (q + 1) & m; }
@@ -219,17 +247,17 @@ impl Table {
     pub fn shift(&mut self) -> Option<(Value, Value)> {
         while self.head < self.e.len() {
             let h = self.head; self.head += 1;
-            if let Some((k, _)) = &self.e[h] { let p = if self.tab.is_empty() { 0 } else { self.find(k).unwrap().1 }; return Some(self.take(h, p)); }
+            if let Some((k, _)) = &self.e[h] { let p = if self.tab.is_empty() && self.area.is_none() { 0 } else { self.find(k).unwrap().1 }; return Some(self.take(h, p)); }
         }
         None
     }
     /// Copy with other values. Hashes and positions stay valid, because the keys stay equal.
     pub fn copy_with(&self, mut f: impl FnMut(&Value, &Value) -> (Value, Value)) -> OMap {
         let e: Vec<_> = self.e.iter().flatten().map(|(k, v)| Some(f(k, v))).collect();
-        if self.live == self.e.len() { return Table { e, tab: self.tab.clone(), live: self.live, head: 0 }.into(); }
-        let mut m = Table { live: e.len(), e, tab: vec![], head: 0 }; if m.e.len() > FEW { m.build(); } m.into()
+        if self.live == self.e.len() { return Table { e, tab: self.tab.clone(), live: self.live, head: 0, area: self.area.clone() }.into(); }
+        let mut m = Table { live: e.len(), e, tab: vec![], head: 0, area: None }; if m.e.len() > FEW { m.index(); } m.into()
     }
-    fn compact(&mut self) { self.e.retain(|x| x.is_some()); self.head = 0; self.tab.clear(); if self.e.len() > FEW { self.build(); } }
+    fn compact(&mut self) { self.e.retain(|x| x.is_some()); self.head = 0; self.tab.clear(); self.area = None; if self.e.len() > FEW { self.index(); } }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &(Value, Value)> { self.e.iter().flatten() }
 }
 /// Keys are equal like in `eql?`, the common kinds first.
@@ -238,9 +266,9 @@ impl Table {
 }
 impl Clone for Table {
     fn clone(&self) -> Self {
-        if self.live == self.e.len() { return Table { e: self.e.clone(), tab: self.tab.clone(), live: self.live, head: 0 }; }
-        let mut m = Table { e: self.e.iter().filter(|x| x.is_some()).cloned().collect(), tab: vec![], live: self.live, head: 0 };
-        if m.e.len() > FEW { m.build(); }
+        if self.live == self.e.len() { return Table { e: self.e.clone(), tab: self.tab.clone(), live: self.live, head: 0, area: self.area.clone() }; }
+        let mut m = Table { e: self.e.iter().filter(|x| x.is_some()).cloned().collect(), tab: vec![], live: self.live, head: 0, area: None };
+        if m.e.len() > FEW { m.index(); }
         m
     }
 }
@@ -279,6 +307,11 @@ impl Value {
     /// The reference counter of everything that is not `plain`. All these kinds hold one `Rc`, whose counter comes first in memory
     /// (`main` checks that), so copying and dropping do not have to know which kind it is.
     #[inline(always)] unsafe fn count(&self) -> *mut usize { *(self as *const Value as *const *mut usize).add(1) }
+    /// Position of the first equal entry. Integers are compared right here, that is what most lists hold.
+    pub fn position(l: &[Value], a: &Value) -> Option<usize> {
+        if let Int(n) = a { return l.iter().position(|x| match x { Int(y) => y == n, Float(_) => x == a, _ => false }); }
+        l.iter().position(|x| x == a)
+    }
     pub fn to_text(&self) -> String { if let Str(s) = self { s.s.borrow().clone() } else { String::new() } }
     #[inline(always)] pub fn plain(&self) -> bool { matches!(self, Nil | Int(_) | Bool(_) | Float(_) | Sym(_)) }
     /// `*self = v`, but the old value is only read if it has to be dropped.
@@ -307,6 +340,7 @@ impl Value {
 /// Equality without user-defined `==`.
 impl PartialEq for Value {
     fn eq(&self, o: &Value) -> bool {
+        if let (Int(a), Int(b)) = (self, o) { return a == b; }
         match (self, o) {
             (Nil, Nil) => true, (Bool(a), Bool(b)) => a == b, (Int(a), Int(b)) => a == b, (Float(a), Float(b)) => a == b,
             (Int(a), Float(b)) | (Float(b), Int(a)) => *a as f64 == *b,

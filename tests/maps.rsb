@@ -1,0 +1,36 @@
+# compared with Ruby: hashes and sets with vector keys against a slow list
+class Rnd; def initialize(s); @s = s; end; def n(m); @s = (@s * 1103515245 + 12345) % 2147483648; (@s / 7) % m; end; end
+require 'set'
+r = Rnd.new(5)
+sum = 0
+12.times do |round|
+  h = {}
+  l = []
+  wide = [3, 6, 12, 40, 1000, 10**12][round % 6]
+  off = [0, -5, 10**15, -(10**15)][round % 4]
+  900.times do |i|
+    k = r.n(40) == 0 && round > 8 ? [:other, r.n(5)] : [off + r.n(wide) - wide / 2, r.n(wide)]
+    k = Vector.new(*k) if k[0] != :other
+    case r.n(10)
+    when 0, 1, 2, 3, 4
+      h[k] = i
+      e = l.find { |x| x[0] == k }
+      e ? e[1] = i : l << [k, i]
+    when 5 then a = h.delete(k); e = l.find { |x| x[0] == k }; l.delete(e) if e; raise "delete #{i}" if a != (e && e[1])
+    when 6 then e = l.find { |x| x[0] == k }; raise "get #{i}" if h[k] != (e && e[1]) || h.key?(k) != !e.nil?
+    when 7 then (a = h.shift; e = l.shift; raise "shift #{i}" if a != e) if r.n(4) == 0
+    when 8 then (c = h.dup; c[k] = -1; c.delete(l[0][0]) if l[0]; h = c.dup; e = l.find { |x| x[0] == k }; e ? e[1] = -1 : l << [k, -1]; l.shift if l[0] && !h.key?(l[0][0])) if r.n(5) == 0
+    when 9 then h.each { |q, v| sum = (sum * 7 + v) % 1000003 } if r.n(20) == 0
+    end
+  end
+  raise "round #{round}" if h.to_a != l || h.size != l.size || h.keys != l.map(&:first)
+  sum = (sum + h.size * 31 + h.values.sum) % 1000003
+  s = Set.new(h.keys)
+  raise 'set' if s.size != h.size || !h.keys.all? { |q| s.include?(q) } || s.include?(Vector.new(77777, 1))
+end
+p sum
+v = {}
+20.times { |i| v[Vector.new(i, i % 3)] = i }
+p v[Vector.new(3, 0)], v[Vector.new(3, 1)], v[Vector.new(-1, 0)], v[nil], v['3_0'], v[[3, 0]]
+v['text'] = 1
+p v['text'], v[Vector.new(19, 1)], v.size, [1, 2.0, 3].include?(2), [1, 2, 3].index(3.0), [[1], 2].include?([1]), [1, 2].include?('2')

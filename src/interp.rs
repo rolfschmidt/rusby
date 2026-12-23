@@ -266,7 +266,17 @@ impl Interp {
         let q = Rc::new(ProcT { body: PBody::Code(c.clone()), env: p.env.clone(), frame: Some(fr.clone()), lambda: false, tag: p.tag, spare: RefCell::new(None) });
         end_return(self.call(&q, a), fr.id)
     }
-    #[inline] pub fn call1(&self, p: &Rc<ProcT>, a: Value) -> Res { self.call(p, std::slice::from_ref(&a)) }
+    #[inline] pub fn call1(&self, p: &Rc<ProcT>, a: Value) -> Res { let (t, x) = unsafe { std::mem::transmute(a) }; from_raw(self.call_own_raw::<false>(p, t, x)) }
+    /// Calls a block with one value and hands it over, so its reference counter stays as it is.
+    #[inline(never)] fn call_own_raw<const VOID: bool>(&self, p: &Rc<ProcT>, t: u64, x: std::mem::MaybeUninit<u64>) -> Raw {
+        let a: Value = unsafe { std::mem::transmute((t, x)) };
+        let PBody::Code(c) = &p.body else { return to_raw(self.call(p, std::slice::from_ref(&a))) };
+        if c.params.plain != Some(1) { return self.call_raw::<VOID>(p, std::slice::from_ref(&a)); }
+        let spare = p.spare.borrow_mut().take();
+        let env = match spare { Some(e) => { e.reset_from(1); e } None => Env::new(c.nslots, p.env.clone()) };
+        env.set(0, a);
+        to_raw(self.block_body::<VOID>(p, c, env))
+    }
     /// Hands over an element of an iteration; hash entries arrive as key and value.
     #[inline] pub fn call_item(&self, p: &Rc<ProcT>, a: Value, b: Option<Value>) -> Res {
         match b { None => self.call1(p, a), Some(b) => if p.takes_two() { self.call(p, &[a, b]) } else if let PBody::Native(_) = p.body { self.call(p, &[a, b]) } else { self.call1(p, Value::arr(vec![a, b])) } }
@@ -274,7 +284,7 @@ impl Interp {
     #[inline(always)] pub fn call(&self, p: &Rc<ProcT>, a: &[Value]) -> Res { from_raw(self.call_raw::<false>(p, a)) }
     /// Calls a block whose result nobody needs.
     #[inline(always)] pub fn run_block(&self, p: &Rc<ProcT>, a: &[Value]) -> Res<()> { from_raw(self.call_raw::<true>(p, a)).map(|v| v.discard()) }
-    #[inline(always)] pub fn run_item(&self, p: &Rc<ProcT>, a: Value, b: Option<Value>) -> Res<()> { if b.is_none() { self.run_block(p, std::slice::from_ref(&a)) } else { self.call_item(p, a, b).map(|_| ()) } }
+    #[inline(always)] pub fn run_item(&self, p: &Rc<ProcT>, a: Value, b: Option<Value>) -> Res<()> { if b.is_none() { let (t, x) = unsafe { std::mem::transmute(a) }; from_raw(self.call_own_raw::<true>(p, t, x)).map(|v| v.discard()) } else { self.call_item(p, a, b).map(|_| ()) } }
     #[inline(never)] fn call_raw<const VOID: bool>(&self, p: &Rc<ProcT>, a: &[Value]) -> Raw { to_raw(self.call_body::<VOID>(p, a)) }
     #[inline(always)] fn call_body<const VOID: bool>(&self, p: &Rc<ProcT>, a: &[Value]) -> Res {
         match &p.body {
@@ -286,19 +296,23 @@ impl Interp {
                 let env = match spare { Some(e) => { e.reset_from(if plain { a.len() } else { 0 }); e } None => Env::new(c.nslots, p.env.clone()) };
                 let fr = p.frame.as_ref().unwrap();
                 if plain { for (i, v) in a.iter().enumerate() { env.set(i, v.clone()); } } else if c.params.plain == Some(1) && !p.lambda { if let Some(v) = a.get(0) { env.set(0, v.clone()); } } else { self.bind(&c.params, &env, fr, a, p.lambda, None)?; }
-                let r = loop {
-                    let r = if let Some(f) = c.jit[VOID as usize].get(self, &c.body, crate::jit::Kind::Block, VOID) { crate::jit::res(f(self, &env, fr)) } else if VOID { self.exec(&c.body, &env, fr).map(|_| Nil) } else { self.eval(&c.body, &env, fr) };
-                    let Err(e) = r else { break r };
-                    match *e {
-                        Ctrl::Next(v) => break Ok(v), Ctrl::Redo => continue, Ctrl::Return(i, v) if p.lambda && i == p.tag => break Ok(v),
-                        Ctrl::Break(0, v) => break if p.lambda { Ok(v) } else { Err(Box::new(Ctrl::Break(p.tag, v))) },
-                        x => break Err(Box::new(x)),
-                    }
-                };
-                if Rc::strong_count(&env) == 1 { *p.spare.borrow_mut() = Some(env); }
-                r
+                self.block_body::<VOID>(p, c, env)
             }
         }
+    }
+    #[inline(always)] fn block_body<const VOID: bool>(&self, p: &Rc<ProcT>, c: &Rc<Code>, env: Rc<Env>) -> Res {
+        let fr = p.frame.as_ref().unwrap();
+        let r = loop {
+            let r = if let Some(f) = c.jit[VOID as usize].get(self, &c.body, crate::jit::Kind::Block, VOID) { crate::jit::res(f(self, &env, fr)) } else if VOID { self.exec(&c.body, &env, fr).map(|_| Nil) } else { self.eval(&c.body, &env, fr) };
+            let Err(e) = r else { break r };
+            match *e {
+                Ctrl::Next(v) => break Ok(v), Ctrl::Redo => continue, Ctrl::Return(i, v) if p.lambda && i == p.tag => break Ok(v),
+                Ctrl::Break(0, v) => break if p.lambda { Ok(v) } else { Err(Box::new(Ctrl::Break(p.tag, v))) },
+                x => break Err(Box::new(x)),
+            }
+        };
+        if Rc::strong_count(&env) == 1 { *p.spare.borrow_mut() = Some(env); }
+        r
     }
 
     // ---- constants
@@ -384,6 +398,22 @@ impl Interp {
             }
         } else if let Some(r) = self.kw_call(c, recv, b.as_ref(), env, fr)? { r } else { let a = self.args(&c.args, env, fr)?; self.dispatch(c, recv, &a, b.as_ref(), fr) };
         end_break(res, b.as_ref())
+    }
+    /// A call without a block whose receiver and arguments are ready, for machine code.
+    pub fn call_vals(&self, c: &Call, line: u32, fr: F, recv: &Value, a: &mut [Value]) -> Res {
+        if let Some(v) = self.attr(recv, c) { return Ok(v); }
+        if line < SYSTEM { self.line.set(line); } self.exact.set(false);
+        let found = self.find_site(recv, c.name, &c.site);
+        if let Some(m) = &found { if let MBody::Code(code) = &m.body { if let (Some(l), false) = (&code.params.slots, code.zsuper) { if l.len() == a.len() {
+            let recv = recv.clone(); let new = Self::vars(m, code); for (i, x) in l.iter().zip(a) { new.set(*i as usize, std::mem::replace(x, Nil)); }
+            if code.pure > 0 && c.site.miss.get() < 60 && self.depth.get() < 100_000 {
+                let r = if code.pure == 2 { self.check(&code.body, &new, &recv).map(Bool) } else { self.calc(&code.body, &new, &recv).map(Int) };
+                if let Some(v) = r { c.site.miss.set(0); Self::keep(m, new); return Ok(v); } c.site.miss.set(c.site.miss.get() + 1);
+            }
+            let nf = self.frame(m, code, &recv, &[], None); let r = self.run_code(m, code, &recv, &new, nf); Self::keep(m, new); return r;
+        } } } }
+        let recv = recv.clone(); if found.is_none() && c.recv.is_some() { return self.core_call(&recv, c.name, a, None); }
+        self.dispatch(c, &recv, a, None, fr)
     }
     /// Calls that need no intermediate list: `[a, b].max` and `list[from..to].size`.
     #[inline] fn shortcut(&self, c: &Call, rn: &Node, env: E, fr: F) -> Res<Option<Value>> {

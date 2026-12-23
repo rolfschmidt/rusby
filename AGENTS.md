@@ -57,6 +57,7 @@ It walks the syntax tree directly, with a few shortcuts that never change a resu
 - `exec` runs statements whose value nobody needs.
 - Frequent core methods with at most one argument have a short way in `src/hot.rs`. It only looks at receiver and argument, so no reference counts change. Everything else goes through `src/builtins.rs`.
 - Expressions of integers, attributes and list entries are calculated in one go (`calc` in `src/interp.rs`). It has no side effects, so it can give up at any point.
+- A hash or set whose keys are vectors close to each other finds them by position (`Area` in `src/value.rs`), without hashing.
 - A copied hash or set shares its content until one of the two changes (`OMap`).
 - `map[y][x]` and `list[i] += n` work on the entry in place (`nested`, `op_entry`).
 - Methods that only calculate (`Code::pure`), such as `manhattan` or `overlaps?`, are done by `calc` without a call. If something else than an
@@ -86,7 +87,7 @@ Measure with `perf` before adding another one.
 tests/all.sh
 ```
 
-Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt` and `jit.txt` are the output of Ruby with `helper.rb`, so these
+Run it before every push. `tests/core.txt`, `loops.txt`, `bigint.txt`, `lists.txt`, `search.txt`, `copies.txt`, `calls.txt`, `jit.txt` and `maps.txt` are the output of Ruby with `helper.rb`, so these
 scripts have to stay valid Ruby. `tests/errors.sh update` writes the expected error messages again.
 
 A new core method belongs into the function of its type in `src/builtins.rs`, with a line in `tests/core.rsb`

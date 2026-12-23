@@ -48,7 +48,7 @@ fn hot1(r: &Value, n: u32, a: &Value) -> Option<Value> {
         Set(h) => match n { s::include_q => Bool(h.m.borrow().has(a)), s::exclude_q => Bool(!h.m.borrow().has(a)), s::add => { h.put(a.clone(), Nil); r.clone() } s::delete => { h.del(a); r.clone() } _ => return None },
         Arr(l) => match n {
             _ if matches!(a, Obj(_)) && n != s::push => return None,
-            s::include_q | s::exclude_q => Bool(l.borrow().iter().any(|x| x == a) == (n == s::include_q)), s::push => { l.borrow_mut().push(a.clone()); r.clone() } s::index => l.borrow().iter().position(|x| x == a).map_or(Nil, |i| Int(i as i64)), _ => return None,
+            s::include_q | s::exclude_q => Bool(Value::position(&l.borrow(), a).is_some() == (n == s::include_q)), s::push => { l.borrow_mut().push(a.clone()); r.clone() } s::index => Value::position(&l.borrow(), a).map_or(Nil, |i| Int(i as i64)), _ => return None,
         },
         Vec2(v) => match (n, a) { (s::manhattan, Vec2(w)) => match (v.x.get(), v.y.get(), w.x.get(), w.y.get()) { (Num::I(x), Num::I(y), Num::I(p), Num::I(q)) => Int(x.checked_sub(p)?.checked_abs()?.checked_add(y.checked_sub(q)?.checked_abs()?)?), _ => return None }, _ => return None },
         Str(t) => { let Str(p) = a else { return None }; if Rc::ptr_eq(t, p) { return None; } let (t, p) = (t.s.borrow(), p.s.borrow()); match n { s::include_q => Bool(crate::find::find(&t, &p).is_some()), s::exclude_q => Bool(crate::find::find(&t, &p).is_none()), s::start_with_q | s::starts_with_q => Bool(t.starts_with(&**p)), s::end_with_q | s::ends_with_q => Bool(t.ends_with(&**p)), _ => return None } }
