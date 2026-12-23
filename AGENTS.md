@@ -22,7 +22,7 @@ Keep this list up to date. Add new decisions here, do not leave them in a chat.
 | Input | `file` and `file_test` download with `AOC_SESSION` and cache next to the script. The token goes to curl through stdin |
 | Integers | 64 bit, an overflow raises an error |
 | Dependencies | No crates |
-| Benchmark | The 2026 days, compared with Ruby. They get their own repository, `advent-of-prompt` |
+| Benchmark | The 2026 days, compared with Ruby, in their own repository `advent-of-prompt`. Ports keep the algorithm and nearly the same syntax, no optimizing inside a solution. Speed has to come from rusby itself |
 
 ## Layout
 
